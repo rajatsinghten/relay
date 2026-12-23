@@ -1,0 +1,294 @@
+use super::*;
+use interprocess::TryClone;
+use interprocess::local_socket::{ListenerOptions, Stream, prelude::*};
+use std::io::{BufRead, IsTerminal};
+const VERSION: u64 = 1;
+const LIMIT: usize = 1024 * 1024;
+pub fn send(w: &mut impl Write, v: &impl Serialize) -> Result<()> {
+    let data = serde_json::to_vec(v)?;
+    ensure!(data.len() <= LIMIT, "Frame too large");
+    w.write_all(&(data.len() as u32).to_be_bytes())?;
+    w.write_all(&data)?;
+    w.flush()?;
+    Ok(())
+}
+pub fn recv<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> Result<T> {
+    let mut len = [0; 4];
+    r.read_exact(&mut len)
+        .context("Channel closed or incomplete frame")?;
+    let size = u32::from_be_bytes(len) as usize;
+    ensure!(size <= LIMIT, "Frame too large");
+    let mut buf = vec![0; size];
+    r.read_exact(&mut buf)?;
+    Ok(serde_json::from_slice(&buf)?)
+}
+fn name(id: String) -> Result<interprocess::local_socket::Name<'static>> {
+    #[cfg(windows)]
+    {
+        Ok(id.to_ns_name::<interprocess::local_socket::GenericNamespaced>()?)
+    }
+    #[cfg(unix)]
+    {
+        Ok(home()?
+            .join(id)
+            .to_fs_name::<interprocess::local_socket::GenericFilePath>()?)
+    }
+}
+fn socket() -> Result<Stream> {
+    let id = fs::read_to_string(home()?.join("endpoint"))
+        .context("RECEIVER_OFFLINE: start relay serve")?;
+    Stream::connect(name(id)?).context("RECEIVER_OFFLINE: start relay serve")
+}
+pub fn bridge() -> Result<Value> {
+    let mut conn = socket()?;
+    let mut input = conn.try_clone()?;
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin().lock(), &mut input);
+    });
+    let mut out = io::stdout().lock();
+    let mut buf = [0; 16384];
+    loop {
+        let n = conn.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        out.write_all(&buf[..n])?;
+        out.flush()?;
+    }
+    Ok(Value::Null)
+}
+pub fn serve(auto: bool) -> Result<Value> {
+    ensure!(
+        auto || io::stdin().is_terminal(),
+        "Interactive terminal required for approval"
+    );
+    let dir = home()?;
+    let lock = fs::File::create(dir.join("serve.lock"))?;
+    lock.try_lock().context("Receiver already running")?;
+    #[cfg(unix)]
+    if let Ok(stale) = fs::read_to_string(dir.join("endpoint")) {
+        use std::os::unix::fs::FileTypeExt;
+        let old = dir.join(&stale);
+        if stale.starts_with("relay-")
+            && !stale.contains('/')
+            && fs::symlink_metadata(&old).is_ok_and(|m| m.file_type().is_socket())
+        {
+            fs::remove_file(old)?;
+        }
+    }
+    let id = format!(
+        "relay-{}",
+        tempfile::Builder::new()
+            .rand_bytes(22)
+            .tempfile_in(&dir)?
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+    );
+    let listener = ListenerOptions::new()
+        .name(name(id.clone())?)
+        .create_sync()?;
+    fs::write(dir.join("endpoint"), id)?;
+    eprintln!("Relay ready. Trusted full-account access. Auto approval: {auto}");
+    for conn in listener.incoming() {
+        let mut conn = conn?;
+        let audit = dir.join("audit.jsonl");
+        let handle = move || {
+            let mut label = "handshake";
+            let result = respond(&mut conn, auto, &mut label);
+            if let Err(ref e) = result {
+                let _ = send(&mut conn, &json!({"error":format!("{e:#}")}));
+            }
+            let event = json!({"time":chrono::Utc::now(),"operation":label,"success":result.is_ok(),"auto":auto});
+            if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(audit) {
+                let _ = writeln!(log, "{event}");
+            }
+        };
+        if auto {
+            std::thread::spawn(handle);
+        } else {
+            handle();
+        }
+    }
+    Ok(Value::Null)
+}
+fn respond(conn: &mut Stream, auto: bool, label: &mut &'static str) -> Result<()> {
+    send(
+        conn,
+        &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect"]}),
+    )?;
+    let version: u64 = recv(conn)?;
+    ensure!(version == VERSION, "Incompatible protocol");
+    let request: Request = recv(conn)?;
+    *label = match request.action {
+        Op::Exec { .. } => "exec",
+        Op::Run { .. } => "script",
+        Op::Inspect { .. } => "inspect",
+        Op::Pull { .. } => "pull",
+        Op::Push { .. } => "push",
+        _ => "files",
+    };
+    if !auto {
+        eprintln!(
+            "Request {:?} with {} transfer entries. Full account. Type yes to approve:",
+            request.action,
+            request.manifest.len()
+        );
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        ensure!(line.trim() == "yes", "DENIED");
+    }
+    send(conn, &json!({"accepted":true}))?;
+    if let Op::Push {
+        path,
+        overwrite,
+        revision,
+    } = &request.action
+    {
+        let result = files::receive(
+            conn,
+            &request.manifest,
+            &files::path(path)?,
+            *overwrite,
+            revision.as_deref(),
+        )?;
+        return send(conn, &json!({"result":result}));
+    }
+    let staged = if request.manifest.is_empty() {
+        None
+    } else {
+        let temp = tempfile::tempdir()?;
+        files::receive(
+            conn,
+            &request.manifest,
+            &temp.path().join("data"),
+            false,
+            None,
+        )?;
+        Some(temp)
+    };
+    let input = staged.as_ref().map(|s| s.path().join("data"));
+    if let Op::Pull { path } = &request.action {
+        let p = files::path(path)?;
+        let entries = files::manifest(&p)?;
+        send(conn, &json!({"manifest":entries}))?;
+        files::transmit(conn, &entries, &p)?;
+    } else {
+        let result = worker::run(request, input)?;
+        send(conn, &json!({"result":result}))?;
+    }
+    Ok(())
+}
+pub fn validate(s: &str) -> Result<()> {
+    ensure!(
+        !s.is_empty()
+            && !s.starts_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-@:%".contains(&b)),
+        "Invalid SSH destination"
+    );
+    Ok(())
+}
+pub fn call(
+    device: &str,
+    action: Op,
+    timeout: u64,
+    input: Option<PathBuf>,
+    output: Option<(PathBuf, bool)>,
+) -> Result<Value> {
+    ensure!(
+        (1..=86400).contains(&timeout),
+        "Timeout must be 1..86400 seconds"
+    );
+    let manifest = input
+        .as_deref()
+        .map(files::manifest)
+        .transpose()?
+        .unwrap_or_default();
+    let req = Request {
+        action,
+        timeout,
+        manifest,
+    };
+    let mut result = if device == "local" {
+        let mut s = socket()?;
+        exchange(&mut s.try_clone()?, &mut s, req, input, output)?
+    } else {
+        let map = profiles()?;
+        let host = map.get(device).context("Unknown device")?;
+        validate(host)?;
+        let mut child = Command::new("ssh")
+            .args([
+                "-T",
+                "-oBatchMode=yes",
+                "-oStrictHostKeyChecking=yes",
+                "-oConnectTimeout=10",
+                "-oClearAllForwardings=yes",
+                "-oForwardAgent=no",
+                "--",
+                host,
+                "relay bridge --stdio",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("Start OpenSSH")?;
+        let response = exchange(
+            &mut child.stdout.take().unwrap(),
+            &mut child.stdin.take().unwrap(),
+            req,
+            input,
+            output,
+        );
+        if response.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let result = response.context(
+            "SSH exchange failed. Check route, verified host key, credentials and receiver",
+        )?;
+        ensure!(
+            status.success(),
+            "SSH closed abnormally. Check outcome before retrying"
+        );
+        result
+    };
+    result["device"] = json!(device);
+    Ok(result)
+}
+fn response(r: &mut impl Read) -> Result<Value> {
+    let v: Value = recv(r)?;
+    if let Some(e) = v["error"].as_str() {
+        bail!("{e}")
+    }
+    Ok(v)
+}
+fn exchange(
+    r: &mut impl Read,
+    w: &mut impl Write,
+    req: Request,
+    input: Option<PathBuf>,
+    output: Option<(PathBuf, bool)>,
+) -> Result<Value> {
+    let hello = response(r)?;
+    ensure!(hello["version"] == VERSION, "Incompatible protocol");
+    send(w, &VERSION)?;
+    send(w, &req)?;
+    ensure!(response(r)?["accepted"] == true, "Not accepted");
+    if let Some(p) = input {
+        files::transmit(w, &req.manifest, &p)?;
+    }
+    let v = response(r)?;
+    if let Some((dest, overwrite)) = output {
+        let manifest: Vec<files::Entry> = serde_json::from_value(v["manifest"].clone())?;
+        files::receive(r, &manifest, &dest, overwrite, None)
+    } else {
+        let mut result = v["result"].clone();
+        ensure!(result.is_object(), "Invalid result");
+        if matches!(req.action, Op::Inspect { .. }) {
+            result["protocol"] = hello;
+        }
+        Ok(result)
+    }
+}

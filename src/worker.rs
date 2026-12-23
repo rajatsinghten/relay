@@ -1,0 +1,196 @@
+use super::*;
+use files::{digest, path, text};
+use std::time::Duration;
+use wait_timeout::ChildExt;
+
+fn execute(
+    mut cmd: Command,
+    cwd: Option<String>,
+    stdin: Option<&Path>,
+    timeout: u64,
+) -> Result<Value> {
+    ensure!((1..=86400).contains(&timeout), "Invalid timeout");
+    if let Some(dir) = cwd {
+        cmd.current_dir(path(&dir)?);
+    }
+    let out = tempfile::tempfile()?;
+    let err = tempfile::tempfile()?;
+    cmd.stdout(out.try_clone()?).stderr(err.try_clone()?);
+    cmd.stdin(match stdin {
+        Some(p) => Stdio::from(fs::File::open(p)?),
+        None => Stdio::null(),
+    });
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let mut child = cmd
+        .spawn()
+        .context("Unable to launch target program. Check runtime and cwd")?;
+    let status = child.wait_timeout(Duration::from_secs(timeout))?;
+    if status.is_none() {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
+        }
+        let _ = child.kill();
+        child.wait()?;
+    }
+    fn capture(mut f: fs::File) -> Result<(String, bool)> {
+        use std::io::Seek;
+        f.rewind()?;
+        let mut b = Vec::new();
+        f.take(65537).read_to_end(&mut b)?;
+        Ok((
+            String::from_utf8_lossy(&b[..b.len().min(65536)]).into_owned(),
+            b.len() > 65536,
+        ))
+    }
+    let (stdout, a) = capture(out)?;
+    let (stderr, b) = capture(err)?;
+    Ok(
+        json!({"stdout":stdout,"stderr":stderr,"truncated":a||b,"timeout":status.is_none(),"exit_code":status.map(|s|s.code().unwrap_or(1)).unwrap_or(124)}),
+    )
+}
+pub fn run(req: Request, input: Option<PathBuf>) -> Result<Value> {
+    use Op::*;
+    let source = || input.as_deref().context("Missing upload");
+    let changed = |path: String| Ok(json!({"path":path,"changed":true}));
+    match req.action {
+        Inspect { hardware } => {
+            let mut info = json!({"hostname":sysinfo::System::host_name(),"os":sysinfo::System::long_os_version(),"arch":std::env::consts::ARCH,"cwd":std::env::current_dir()?});
+            if hardware {
+                let mut sys = sysinfo::System::new();
+                sys.refresh_memory();
+                sys.refresh_cpu_all();
+                info["hardware"] = json!({"cpu":sys.cpus().first().map(|c|c.brand()),"logical_cpus":sys.cpus().len(),"ram_bytes":sys.total_memory(),"gpu":null,"disks":sysinfo::Disks::new_with_refreshed_list().iter().map(|d|json!({"mount":d.mount_point(),"free_bytes":d.available_space()})).collect::<Vec<_>>()});
+            }
+            Ok(info)
+        }
+        Exec { cwd, argv, shell } => {
+            let mut cmd = if let Some(s) = shell {
+                #[cfg(windows)]
+                let mut c = Command::new("powershell.exe");
+                #[cfg(windows)]
+                c.args(["-NoProfile", "-Command", &s]);
+                #[cfg(unix)]
+                let mut c = Command::new("/bin/sh");
+                #[cfg(unix)]
+                c.args(["-c", &s]);
+                c
+            } else {
+                let mut c = Command::new(argv.first().context("Empty argv")?);
+                c.args(&argv[1..]);
+                c
+            };
+            cmd.env("RELAY_TARGET", "1");
+            execute(cmd, cwd, None, req.timeout)
+        }
+        Run {
+            cwd,
+            runtime,
+            upload,
+            args,
+        } => {
+            let (program, ext) = match runtime.as_str() {
+                "python" => (if cfg!(windows) { "python" } else { "python3" }, "py"),
+                "node" => ("node", "js"),
+                "bash" => ("bash", "sh"),
+                "powershell" => (
+                    if cfg!(windows) {
+                        "powershell.exe"
+                    } else {
+                        "pwsh"
+                    },
+                    "ps1",
+                ),
+                _ => bail!("Unknown runtime"),
+            };
+            let mut cmd = Command::new(program);
+            if runtime == "powershell" {
+                cmd.args(["-NoProfile", "-File"]);
+            }
+            let src = source()?;
+            ensure!(src.is_file(), "Expected script");
+            let stdin = if upload {
+                let staged = src.with_extension(ext);
+                fs::rename(src, &staged)?;
+                cmd.arg(staged);
+                None
+            } else {
+                cmd.arg("-");
+                Some(src)
+            };
+            cmd.args(args);
+            execute(cmd, cwd, stdin, req.timeout)
+        }
+        Search {
+            root,
+            pattern,
+            modified,
+            cursor,
+            grep,
+        } => files::search(&root, &pattern, modified, cursor, grep),
+        Ls { path: p } => {
+            let mut entries = fs::read_dir(path(&p)?)?
+                .take(1001)
+                .map(|e| e.map(|v| v.path()))
+                .collect::<io::Result<Vec<_>>>()?;
+            let truncated = entries.len() > 1000;
+            entries.truncate(1000);
+            entries.sort();
+            Ok(json!({"entries":entries,"truncated":truncated}))
+        }
+        Cat { path: p } => {
+            let data = text(&path(&p)?, 128 * 1024)?;
+            Ok(json!({"stdout":data}))
+        }
+        Stat { path: p } => {
+            let f = path(&p)?;
+            let m = fs::symlink_metadata(&f)?;
+            let revision = if m.is_file() { Some(digest(&f)?) } else { None };
+            Ok(
+                json!({"path":f,"directory":m.is_dir(),"bytes":m.len(),"revision":revision,"modified":chrono::DateTime::<chrono::Local>::from(m.modified()?)}),
+            )
+        }
+        Touch { path: p } => {
+            fs::File::create_new(path(&p)?)?;
+            changed(p)
+        }
+        Mkdir { path: p } => {
+            fs::create_dir(path(&p)?)?;
+            changed(p)
+        }
+        Mv { path: p, to } => {
+            let dest = path(&to)?;
+            ensure!(fs::symlink_metadata(&dest).is_err(), "Destination exists");
+            fs::rename(path(&p)?, dest)?;
+            changed(to)
+        }
+        Rm { path: p, recursive } => {
+            let f = path(&p)?;
+            if fs::symlink_metadata(&f)?.is_dir() {
+                if recursive {
+                    let canonical = f.canonicalize()?;
+                    ensure!(
+                        canonical.parent().is_some()
+                            && Some(&canonical) != dirs::home_dir().as_ref()
+                            && !std::env::current_dir()?.starts_with(&canonical),
+                        "Refusing critical directory"
+                    );
+                    fs::remove_dir_all(f)?
+                } else {
+                    fs::remove_dir(f)?
+                }
+            } else {
+                fs::remove_file(f)?
+            }
+            changed(p)
+        }
+        Patch { path: p, revision } => files::patch(&path(&p)?, source()?, &revision),
+        Push { .. } | Pull { .. } => bail!("Unexpected transfer"),
+    }
+}

@@ -1,0 +1,466 @@
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+mod files;
+mod transport;
+mod worker;
+
+#[derive(Parser)]
+#[command(
+    name = "relay",
+    version,
+    about = "Run commands and manage files on trusted machines"
+)]
+struct Cli {
+    #[arg(long, global = true)]
+    json: bool,
+    #[arg(long, global = true, default_value_t = 120)]
+    timeout: u64,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+#[derive(Subcommand)]
+enum Cmd {
+    /// Start the receiver. Only for trusted full-account SSH users.
+    Serve {
+        #[arg(long)]
+        auto: bool,
+    },
+    #[command(hide = true)]
+    Bridge {
+        #[arg(long)]
+        stdio: bool,
+    },
+    Add {
+        name: String,
+        #[arg(long)]
+        ssh: String,
+    },
+    Remove {
+        name: String,
+    },
+    Devices,
+    Connect {
+        device: String,
+    },
+    Doctor {
+        device: String,
+    },
+    Inspect {
+        device: String,
+        #[arg(long)]
+        hardware: bool,
+    },
+    Exec {
+        device: String,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(long, conflicts_with = "argv")]
+        shell: Option<String>,
+        #[arg(last = true, required_unless_present = "shell")]
+        argv: Vec<String>,
+    },
+    Run {
+        device: String,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[command(flatten)]
+        script: Script,
+        #[arg(long)]
+        upload: bool,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    Ls {
+        device: String,
+        #[arg(default_value = ".")]
+        path: String,
+    },
+    Find(Search),
+    Grep(Search),
+    Stat {
+        device: String,
+        path: String,
+    },
+    Cat {
+        device: String,
+        path: String,
+    },
+    Mkdir {
+        device: String,
+        path: String,
+    },
+    Touch {
+        device: String,
+        path: String,
+    },
+    Rm {
+        device: String,
+        path: String,
+        #[arg(long)]
+        recursive: bool,
+    },
+    Mv {
+        device: String,
+        path: String,
+        to: String,
+    },
+    Edit {
+        device: String,
+        path: String,
+    },
+    Patch {
+        device: String,
+        path: String,
+        #[arg(long)]
+        from: PathBuf,
+        #[arg(long)]
+        revision: String,
+    },
+    Push {
+        source: PathBuf,
+        destination: String,
+        #[arg(long)]
+        overwrite: bool,
+    },
+    Pull {
+        source: String,
+        destination: PathBuf,
+        #[arg(long)]
+        overwrite: bool,
+    },
+}
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct Script {
+    #[arg(long)]
+    python: Option<PathBuf>,
+    #[arg(long)]
+    node: Option<PathBuf>,
+    #[arg(long)]
+    bash: Option<PathBuf>,
+    #[arg(long)]
+    powershell: Option<PathBuf>,
+}
+#[derive(Args)]
+struct Search {
+    device: String,
+    pattern: String,
+    #[arg(long, default_value = ".")]
+    root: String,
+    #[arg(long)]
+    modified: Option<String>,
+    #[arg(long, default_value_t = 0)]
+    cursor: usize,
+}
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Op {
+    Inspect {
+        hardware: bool,
+    },
+    Exec {
+        cwd: Option<String>,
+        argv: Vec<String>,
+        shell: Option<String>,
+    },
+    Run {
+        cwd: Option<String>,
+        runtime: String,
+        upload: bool,
+        args: Vec<String>,
+    },
+    Search {
+        root: String,
+        pattern: String,
+        modified: Option<String>,
+        cursor: usize,
+        grep: bool,
+    },
+    Stat {
+        path: String,
+    },
+    Ls {
+        path: String,
+    },
+    Cat {
+        path: String,
+    },
+    Mkdir {
+        path: String,
+    },
+    Touch {
+        path: String,
+    },
+    Rm {
+        path: String,
+        recursive: bool,
+    },
+    Mv {
+        path: String,
+        to: String,
+    },
+    Patch {
+        path: String,
+        revision: String,
+    },
+    Push {
+        path: String,
+        overwrite: bool,
+        revision: Option<String>,
+    },
+    Pull {
+        path: String,
+    },
+}
+#[derive(Serialize, Deserialize)]
+struct Request {
+    action: Op,
+    timeout: u64,
+    manifest: Vec<files::Entry>,
+}
+fn home() -> Result<PathBuf> {
+    let p = std::env::var_os("RELAY_HOME")
+        .map(PathBuf::from)
+        .or_else(|| dirs::config_dir().map(|d| d.join("relay")))
+        .context("No config directory")?;
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(&p)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::symlink_metadata(&p)?;
+        ensure!(
+            meta.is_dir() && meta.permissions().mode() & 0o077 == 0,
+            "Relay requires a private directory (0700): {}",
+            p.display()
+        );
+    }
+    Ok(p)
+}
+fn profiles() -> Result<BTreeMap<String, String>> {
+    let p = home()?.join("devices.json");
+    if !p.try_exists()? {
+        return Ok(BTreeMap::new());
+    }
+    Ok(serde_json::from_slice(&fs::read(p)?)?)
+}
+fn profile(name: String, ssh: Option<String>) -> Result<Value> {
+    ensure!(
+        !name.is_empty()
+            && name != "local"
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+        "Invalid or reserved alias"
+    );
+    let mut map = profiles()?;
+    if let Some(s) = ssh {
+        transport::validate(&s)?;
+        ensure!(
+            map.insert(name.clone(), s).is_none(),
+            "Alias already registered"
+        );
+    } else {
+        map.remove(&name).context("Unknown alias")?;
+    }
+    let dir = home()?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+    serde_json::to_writer(&tmp, &map)?;
+    tmp.flush()?;
+    tmp.persist(dir.join("devices.json"))?;
+    Ok(json!({"device":name,"updated":true}))
+}
+fn endpoint(s: &str) -> Result<(String, String)> {
+    let (d, p) = s.split_once(':').context("Expected DEVICE:PATH")?;
+    ensure!(!p.is_empty(), "Empty path");
+    Ok((d.into(), p.into()))
+}
+fn dispatch(cmd: Cmd, timeout: u64) -> Result<Value> {
+    use Cmd::*;
+    let mut input = None;
+    let mut output = None;
+    let (device, action) = match cmd {
+        Serve { auto } => return transport::serve(auto),
+        Bridge { stdio: true } => return transport::bridge(),
+        Bridge { .. } => bail!("Expected --stdio"),
+        Devices => return Ok(json!({"local":true,"profiles":profiles()?})),
+        Add { name, ssh } => return profile(name, Some(ssh)),
+        Remove { name } => return profile(name, None),
+        Connect { device } | Doctor { device } => (device, Op::Inspect { hardware: false }),
+        Inspect { device, hardware } => (device, Op::Inspect { hardware }),
+        Exec {
+            device,
+            cwd,
+            argv,
+            shell,
+        } => (device, Op::Exec { cwd, argv, shell }),
+        Run {
+            device,
+            cwd,
+            script,
+            upload,
+            args,
+        } => {
+            let (runtime, p) = [
+                ("python", script.python),
+                ("node", script.node),
+                ("bash", script.bash),
+                ("powershell", script.powershell),
+            ]
+            .into_iter()
+            .find_map(|(r, p)| p.map(|f| (r, f)))
+            .context("Interpreter required")?;
+            ensure!(p.is_file(), "Expected a script file");
+            input = Some(p);
+            (
+                device,
+                Op::Run {
+                    cwd,
+                    runtime: runtime.into(),
+                    upload,
+                    args,
+                },
+            )
+        }
+        c @ (Find(_) | Grep(_)) => {
+            let grep = matches!(c, Grep(_));
+            let (Find(s) | Grep(s)) = c else {
+                unreachable!()
+            };
+            (
+                s.device,
+                Op::Search {
+                    root: s.root,
+                    pattern: s.pattern,
+                    modified: s.modified,
+                    cursor: s.cursor,
+                    grep,
+                },
+            )
+        }
+        Stat { device, path } => (device, Op::Stat { path }),
+        Ls { device, path } => (device, Op::Ls { path }),
+        Cat { device, path } => (device, Op::Cat { path }),
+        Touch { device, path } => (device, Op::Touch { path }),
+        Mkdir { device, path } => (device, Op::Mkdir { path }),
+        Rm {
+            device,
+            path,
+            recursive,
+        } => (device, Op::Rm { path, recursive }),
+        Mv { device, path, to } => (device, Op::Mv { path, to }),
+        Patch {
+            device,
+            path,
+            from,
+            revision,
+        } => {
+            input = Some(from);
+            (device, Op::Patch { path, revision })
+        }
+        Push {
+            source,
+            destination,
+            overwrite,
+        } => {
+            let (d, path) = endpoint(&destination)?;
+            input = Some(source);
+            (
+                d,
+                Op::Push {
+                    path,
+                    overwrite,
+                    revision: None,
+                },
+            )
+        }
+        Pull {
+            source,
+            destination,
+            overwrite,
+        } => {
+            let (d, path) = endpoint(&source)?;
+            output = Some((destination, overwrite));
+            (d, Op::Pull { path })
+        }
+        Edit { device, path } => {
+            let tmp = tempfile::tempdir()?;
+            let file = tmp.path().join("edit");
+            transport::call(
+                &device,
+                Op::Pull { path: path.clone() },
+                timeout,
+                None,
+                Some((file.clone(), false)),
+            )?;
+            let revision = files::digest(&file)?;
+            let editor = std::env::var_os("EDITOR").context("Set EDITOR to an executable")?;
+            ensure!(
+                Command::new(editor).arg(&file).status()?.success(),
+                "Editor failed"
+            );
+            ensure!(file.is_file(), "Missing edited file");
+            input = Some(file.clone());
+            return transport::call(
+                &device,
+                Op::Push {
+                    path,
+                    overwrite: true,
+                    revision: Some(revision),
+                },
+                timeout,
+                input,
+                None,
+            )
+            .inspect_err(|_| eprintln!("Edited copy retained at {:?}", tmp.keep()));
+        }
+    };
+    transport::call(&device, action, timeout, input, output)
+}
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    match dispatch(cli.cmd, cli.timeout) {
+        Ok(v) => {
+            if v.is_null() {
+                return 0.into();
+            }
+            if cli.json {
+                println!("{v}")
+            } else if let Some(s) = v["stdout"].as_str() {
+                print!("{s}");
+                eprint!("{}", v["stderr"].as_str().unwrap_or(""));
+                if v["truncated"] == true {
+                    eprintln!("Output truncated")
+                }
+                if v["timeout"] == true {
+                    eprintln!("Timed out")
+                }
+            } else {
+                println!("{v:#}")
+            };
+            (v["exit_code"].as_u64().unwrap_or(0).min(255) as u8).into()
+        }
+        Err(e) => {
+            if cli.json {
+                println!("{}", json!({"error":format!("{e:#}")}))
+            } else {
+                eprintln!("relay: {e:#}")
+            };
+            1.into()
+        }
+    }
+}
