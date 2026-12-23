@@ -173,11 +173,22 @@ def scenario(stack, root):
         assert status == "exited", status
     assert not a.remaining, a.remaining
     a.close()
-    job = cli("run", "local", "--background", "--", PYTHON, "-c", "import time;time.sleep(2)")
+    # The simulated receiver crash leaves the child alive. On Windows its
+    # working directory stays locked until the process exits.
+    marker = root / "survived"
+    job = cli("run", "local", "--background", "--cwd", str(root.parent),
+              "--", PYTHON, "-c",
+              "import pathlib,sys,time;time.sleep(2);pathlib.Path(sys.argv[1]).touch()",
+              str(marker))
     cleanup(server)
     (home / "endpoint").unlink()
     receiver(stack, home)
     assert any(j["id"] == job["id"] and j["state"] == "lost" for j in cli("ps","local")["jobs"])
+    for _ in range(200):
+        if marker.exists():
+            break
+        time.sleep(.05)
+    assert marker.exists(), "test child did not complete after receiver termination"
     print("All MCP tools, leases, forwarding, restart and profile checks passed")
 
 
