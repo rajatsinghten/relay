@@ -139,11 +139,29 @@ fn pty_feasibility() {
     let mut cmd = CommandBuilder::new(if cfg!(windows) { "python" } else { "python3" });
     cmd.args(["-c", "print('relay-ready',flush=True)"]);
     let mut reader = pair.master.try_clone_reader().unwrap();
+    #[cfg(windows)]
+    let mut writer = pair.master.take_writer().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     // ConPTY may flush its final output only when its owner closes the console.
     std::thread::spawn(move || {
         let mut output = Vec::new();
-        let _ = reader.read_to_end(&mut output);
+        let mut buf = [0; 4096];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            #[cfg(windows)]
+            let start = output.len().saturating_sub(3);
+            output.extend_from_slice(&buf[..n]);
+            // portable-pty enables PSEUDOCONSOLE_INHERIT_CURSOR. Emulate a
+            // terminal at row 1, column 1 even if the query spans reads.
+            #[cfg(windows)]
+            if output[start..].windows(4).any(|w| w == b"\x1b[6n") {
+                use std::io::Write;
+                writer.write_all(b"\x1b[1;1R").unwrap();
+                writer.flush().unwrap();
+            }
+        }
         let _ = tx.send(output);
     });
     let mut child = pair.slave.spawn_command(cmd).unwrap();
