@@ -1,8 +1,10 @@
 # Relay
 
-Run a command, move a project, or execute a local script on a trusted computer over SSH. Relay is a Rust CLI with a per-user receiver. It works locally over IPC and across reachable networks through your existing SSH configuration.
+Relay lets you run commands, edit files, and share live terminals across computers from one CLI or coding agent. It uses your existing SSH configuration for remote machines and local IPC for terminals on the same computer. Direct connections require no Relay account or hosted service.
 
-**Relay 1.0.0.** Choose the trust model before connecting. The quick start below uses full user privileges. For a limited agent, follow the [Linux restricted receiver guide](SECURITY.md) with a dedicated SSH account. Ordinary SSH users can bypass Relay prompts. A CLI profile is not an isolation boundary.
+**Choose the access level before connecting.** The quick start uses the receiver’s full user account. For read-only or folder access, use the [restricted Linux receiver](SECURITY.md) with a dedicated SSH identity. An MCP profile controls which tools an agent sees. It cannot limit the operating system permissions of a shell.
+
+[Quick start](#try-it-locally) · [Remote setup](#connect-another-machine) · [MCP setup](#mcp-integration) · [Shared terminals](#persistent-processes-and-terminals) · [Security](SECURITY.md)
 
 | Feature | Verified target scope |
 | --- | --- |
@@ -14,7 +16,7 @@ Run a command, move a project, or execute a local script on a trusted computer o
 
 ## Try it locally
 
-Install current stable Rust. Build on each machine from the same commit.
+From the repository root, use stable Rust to install Relay on each machine. Run the same build on both ends.
 
 ```sh
 cargo install --locked --path .
@@ -47,7 +49,7 @@ relay exec office --json --timeout 30 -- python --version
 relay exec office --shell 'echo hello'
 ```
 
-Keep the alias registered for the examples below. Use `relay remove office` to forget it when finished. Each invocation opens its own connection. Both `connect` and `doctor` probe the receiver. Removing an alias forgets the profile on this computer. Revoke SSH credentials on the target to remove access.
+The examples below use `office` as the device name. Both `connect` and `doctor` probe the receiver. Each CLI invocation opens its own connection. Use `relay remove office` to forget the local alias. Revoke SSH credentials on the target to remove access.
 
 ## Files and scripts
 
@@ -70,13 +72,17 @@ Use `relay --help` and `relay <command> --help` for the complete interface, incl
 
 Scripts require the interpreter on the target. Python uses python3 on Unix and python on Windows. Node, Bash and PowerShell have dedicated flags. Both modes verify bytes in temporary storage. Default execution feeds the script to interpreter stdin. With `--upload`, Relay runs a temporary file with the appropriate extension. For sibling imports, push the entire project and execute its entry point with `exec`. Shell mode uses /bin/sh or Windows PowerShell. Prefer argument vectors.
 
-## Operating limits
+## Restricted files and sandboxed computation
 
-- Use `--json` for automation. Foreground output is collected in temporary files and returned at completion with 64 KiB per stream. Large outputs can exhaust temporary disk space. Use pull for binary data. Terminal output is untrusted.
-- Foreground timeout defaults to 120 seconds and returns 124. Descendants may survive termination. Approval and transport waits have no deadline. Disconnected commands may finish without a retrievable result. Check effects before retrying.
-- Search pages contain up to 100 paths. Pass the returned cursor with `--cursor`. Grep is a literal UTF-8 search up to 4 MiB per file. Cat reads up to 128 KiB. Transfers use 64 KiB chunks and a 1 MiB manifest frame limit with at most 3,000 entries.
-- State lives under the platform config directory in `relay`, or a dedicated private directory set by RELAY_HOME. Use a short path for Unix sockets. The receiver and bridge need the same location. Audit metadata is appended to audit.jsonl without automatic rotation.
-- Protocol 2 requires matching builds on controller and target. See [DESIGN.md](DESIGN.md) for the design and [SECURITY.md](SECURITY.md) for current enforcement.
+On Linux, `relay gate` accepts requests from a dedicated SSH account. Follow the [deployment guide](SECURITY.md) to configure the forced command and file root. The owner uses `relay grant` to select the directory, access level, approval policy and duration. Use `relay grants` to inspect active grants and `relay approvals` to review pending requests.
+
+For a device named `limited` with a grant that includes `--wasm`, run a local WebAssembly module on the target with the following command.
+
+```sh
+relay sandbox limited ./module.wasm --value 42
+```
+
+The module must export `run(i32) -> i32` and have no imports. Relay limits execution to one million fuel units and 16 MiB of linear memory. Native shells and scripts require a trusted receiver.
 
 ## Persistent processes and terminals
 
@@ -134,7 +140,7 @@ relay doctor office
 relay route office --clear
 ```
 
-Use an existing SSH config alias for the jump host, with its own verified key, StrictHostKeyChecking yes and BatchMode yes. It must reach the target and allow TCP forwarding to its SSH port. The primary alias must have a direct route configuration without ProxyCommand or ProxyJump. With fallback enabled, Relay checks TCP reachability first and uses OpenSSH ProxyJump only when the direct TCP path fails. It reports fallback on stderr. Authentication, host key failures and ambiguous command results never trigger an automatic retry. The target host key is still checked end to end. This self-hosted option requires a reachable jump host and does not perform automatic NAT traversal or short-code pairing.
+Use an existing SSH config alias for the jump host, with its own verified key, StrictHostKeyChecking yes and BatchMode yes. It must reach the target and allow TCP forwarding to its SSH port. The primary alias must have a direct route configuration without ProxyCommand or ProxyJump. With fallback enabled, Relay checks TCP reachability first and uses OpenSSH ProxyJump only when the direct TCP path fails. It reports fallback on stderr. Authentication, host key failures and ambiguous command results never trigger an automatic retry. The target host key is still checked end to end. The jump host must be reachable from the controller.
 
 ## Preview a remote server locally
 
@@ -146,7 +152,7 @@ Open http://127.0.0.1:5173 on the controller. Relay binds IPv4 loopback and uses
 
 ## MCP integration
 
-Run `relay mcp` over stdio for local-only operation from the current workspace. To expose remote machines, register them first and create a profile in the controller's Relay state directory. Run `relay devices` once to create the private parent directory. Use the appropriate path for the `coding` profile.
+Run `relay mcp` over stdio for local-only operation from the current workspace. To expose remote machines, register them first and create a profile in the controller's Relay state directory. Run `relay devices` once to create the private state directory, then create its `profiles` subdirectory. Use the appropriate path for the `coding` profile.
 
 - macOS — `~/Library/Application Support/relay/profiles/coding.toml`
 - Linux — `~/.config/relay/profiles/coding.toml` unless XDG_CONFIG_HOME is set
@@ -188,6 +194,14 @@ relay service uninstall
 ```
 
 Relay registers a LaunchAgent on macOS, a systemd user service on Linux, or a scheduled task on Windows. Service privileges, PATH and working directory can differ from a terminal. Use absolute paths. Windows may require administrative rights to register a logon trigger.
+
+## Operating limits
+
+- Use `--json` for automation. Foreground output is collected in temporary files and returned at completion with 64 KiB per stream. Large outputs can exhaust temporary disk space. Use pull for binary data. Terminal output is untrusted.
+- Foreground timeout defaults to 120 seconds and returns 124. Descendants may survive termination. Trusted receiver prompts have no deadline. Restricted approval requests expire after 60 seconds. Disconnected commands may finish without a retrievable result. Check effects before retrying.
+- Search pages contain up to 100 paths. Pass the returned cursor with `--cursor`. Grep is a literal UTF-8 search up to 4 MiB per file. Cat reads up to 128 KiB. Transfers use 64 KiB chunks and a 1 MiB manifest frame limit with at most 3,000 entries.
+- State lives under the platform config directory in `relay`, or a dedicated private directory set by RELAY_HOME. Use a short path for Unix sockets. The receiver and bridge need the same location. Audit metadata is appended to audit.jsonl without automatic rotation.
+- Protocol 2 requires matching builds on controller and target. See [SECURITY.md](SECURITY.md) for access controls and deployment requirements.
 
 ## Release packages and tests
 
