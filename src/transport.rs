@@ -2,7 +2,7 @@ use super::*;
 use interprocess::TryClone;
 use interprocess::local_socket::{ListenerOptions, Stream, prelude::*};
 use std::io::{BufRead, IsTerminal};
-const VERSION: u64 = 1;
+const VERSION: u64 = 2;
 const LIMIT: usize = 1024 * 1024;
 pub fn send(w: &mut impl Write, v: &impl Serialize) -> Result<()> {
     let data = serde_json::to_vec(v)?;
@@ -44,6 +44,9 @@ pub fn bridge() -> Result<Value> {
     let mut input = conn.try_clone()?;
     std::thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut input);
+        // The other cloned handle is still draining the final response.
+        // Wake a viewer waiting for a frame if SSH stdin closes abruptly.
+        let _ = input.write_all(&0_u32.to_be_bytes());
     });
     let mut out = io::stdout().lock();
     let mut buf = [0; 16384];
@@ -86,6 +89,7 @@ pub fn serve(auto: bool) -> Result<Value> {
             .unwrap()
             .to_string_lossy()
     );
+    jobs::init()?;
     let listener = ListenerOptions::new()
         .name(name(id.clone())?)
         .create_sync()?;
@@ -105,18 +109,14 @@ pub fn serve(auto: bool) -> Result<Value> {
                 let _ = writeln!(log, "{event}");
             }
         };
-        if auto {
-            std::thread::spawn(handle);
-        } else {
-            handle();
-        }
+        std::thread::spawn(handle);
     }
     Ok(Value::Null)
 }
 fn respond(conn: &mut Stream, auto: bool, label: &mut &'static str) -> Result<()> {
     send(
         conn,
-        &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect"]}),
+        &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect","jobs","pty","forward"]}),
     )?;
     let version: u64 = recv(conn)?;
     ensure!(version == VERSION, "Incompatible protocol");
@@ -127,12 +127,52 @@ fn respond(conn: &mut Stream, auto: bool, label: &mut &'static str) -> Result<()
         Op::Inspect { .. } => "inspect",
         Op::Pull { .. } => "pull",
         Op::Push { .. } => "push",
+        Op::Job { .. } => "job",
+        Op::View { .. } => "viewer",
+        Op::Forward { .. } => "forward",
         _ => "files",
     };
+    if auto {
+        match &request.action {
+            Op::Job {
+                action: jobs::Action::Start { argv, .. },
+            }
+            | Op::Exec {
+                argv, shell: None, ..
+            } => eprintln!(
+                "Starting {:?} ({} arguments)",
+                argv.first(),
+                argv.len().saturating_sub(1)
+            ),
+            Op::Job {
+                action: jobs::Action::Claim { id, controller },
+            } => eprintln!("Writer request from {controller:?} for {id:?}"),
+            Op::Job {
+                action: jobs::Action::Create { name, .. },
+            } => eprintln!("Opening terminal {name:?}"),
+            Op::Forward { port } => eprintln!("Forwarding loopback port {port}"),
+            Op::Run { runtime, .. } => eprintln!("Running {runtime:?} script"),
+            Op::Exec { .. } => eprintln!("Executing shell command"),
+            _ => {}
+        }
+    }
     if !auto {
+        static APPROVAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = APPROVAL.lock().unwrap();
         eprintln!(
             "Request {:?} with {} transfer entries. Full account. Type yes to approve:",
-            request.action,
+            match &request.action {
+                Op::Job {
+                    action: jobs::Action::Input { id, .. },
+                } => format!("terminal input for {id} (hidden)"),
+                Op::Job {
+                    action: jobs::Action::Release { id, .. },
+                } => format!("Release writer for {id}"),
+                Op::Job {
+                    action: jobs::Action::Resize { id, .. },
+                } => format!("Resize {id}"),
+                _ => format!("{:?}", request.action),
+            },
             request.manifest.len()
         );
         let mut line = String::new();
@@ -140,6 +180,15 @@ fn respond(conn: &mut Stream, auto: bool, label: &mut &'static str) -> Result<()
         ensure!(line.trim() == "yes", "DENIED");
     }
     send(conn, &json!({"accepted":true}))?;
+    if let Op::View {
+        id,
+        cursor,
+        interactive,
+        ..
+    } = request.action
+    {
+        return terminal::stream(conn, id, cursor, interactive);
+    }
     if let Op::Push {
         path,
         overwrite,
@@ -254,10 +303,12 @@ pub fn call(
         );
         result
     };
-    result["device"] = json!(device);
+    if !result.is_null() {
+        result["device"] = json!(device);
+    }
     Ok(result)
 }
-fn response(r: &mut impl Read) -> Result<Value> {
+pub fn response(r: &mut impl Read) -> Result<Value> {
     let v: Value = recv(r)?;
     if let Some(e) = v["error"].as_str() {
         bail!("{e}")
@@ -276,6 +327,12 @@ fn exchange(
     send(w, &VERSION)?;
     send(w, &req)?;
     ensure!(response(r)?["accepted"] == true, "Not accepted");
+    if let Op::View {
+        interactive, json, ..
+    } = req.action
+    {
+        return terminal::viewer(r, w, interactive, json);
+    }
     if let Some(p) = input {
         files::transmit(w, &req.manifest, &p)?;
     }
@@ -291,4 +348,7 @@ fn exchange(
         }
         Ok(result)
     }
+}
+pub fn socket_ready() -> bool {
+    socket().is_ok()
 }

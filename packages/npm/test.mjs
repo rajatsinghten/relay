@@ -1,0 +1,11 @@
+import {execSync} from "node:child_process";
+import {readdirSync, mkdtempSync} from "node:fs";
+import {join,resolve} from "node:path";
+const dir = join("target", "preview", process.platform + "-" + process.arch);
+const file = readdirSync(dir).find(path => path.endsWith(".tgz"));
+const install = mkdtempSync(join("target", "npm-test-"));
+execSync(`npm install --offline --no-audit --no-fund --ignore-scripts "${resolve(dir, file)}"`, {cwd: install});
+const command = join("node_modules", ".bin", process.platform === "win32" ? "relay.cmd" : "relay");
+const version = execSync(command + " --version", {cwd: install, encoding:"utf8"});
+if (!version.startsWith("relay ")) throw Error(version);
+console.log("Installed", version.trim());

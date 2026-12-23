@@ -53,7 +53,7 @@ fn controller_receiver() {
     call(&["add", "test", "--ssh", "example.org"], 0);
     call(&["remove", "test"], 0);
     call(&["exec", "unknown", "--", "whoami"], 1);
-    assert_eq!(call(&["doctor", "local"], 0)["protocol"]["version"], 1);
+    assert_eq!(call(&["doctor", "local"], 0)["protocol"]["version"], 2);
     let script = "import sys; print(sys.argv[1]); print('oops',file=sys.stderr);sys.exit(7)";
     let python = if cfg!(windows) { "python" } else { "python3" };
     let result = call(&["exec", "local", "--", python, "-c", script, "a ; $ b"], 7);

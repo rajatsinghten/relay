@@ -10,6 +10,11 @@ use std::{
     process::{Command, Stdio},
 };
 mod files;
+mod forward;
+mod jobs;
+mod mcp;
+mod service;
+mod terminal;
 mod transport;
 mod worker;
 
@@ -29,6 +34,54 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    Sessions {
+        device: String,
+    },
+    Session {
+        #[command(subcommand)]
+        action: terminal::Session,
+    },
+    Ps {
+        device: String,
+    },
+    Logs {
+        device: String,
+        id: String,
+        #[arg(long)]
+        follow: bool,
+        #[arg(long, default_value_t = 0)]
+        cursor: u64,
+    },
+    Stop {
+        device: String,
+        id: String,
+    },
+    Attach {
+        target: String,
+        #[arg(long, default_value_t = 0)]
+        cursor: u64,
+    },
+    Share {
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        shell: Option<String>,
+    },
+    Service {
+        #[command(subcommand)]
+        action: service::Action,
+    },
+    Forward {
+        device: String,
+        port: u16,
+        #[arg(long)]
+        local_port: Option<u16>,
+    },
+    Mcp {
+        #[arg(long)]
+        profile: Option<String>,
+    },
+
     /// Start the receiver. Only for trusted full-account SSH users.
     Serve {
         #[arg(long)]
@@ -74,6 +127,8 @@ enum Cmd {
         cwd: Option<String>,
         #[command(flatten)]
         script: Script,
+        #[arg(long)]
+        background: bool,
         #[arg(long)]
         upload: bool,
         #[arg(last = true)]
@@ -139,7 +194,7 @@ enum Cmd {
     },
 }
 #[derive(Args)]
-#[group(required = true, multiple = false)]
+#[group(required = false, multiple = false)]
 struct Script {
     #[arg(long)]
     python: Option<PathBuf>,
@@ -164,6 +219,23 @@ struct Search {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
+    View {
+        id: String,
+        cursor: u64,
+        interactive: bool,
+        json: bool,
+    },
+    Range {
+        path: String,
+        offset: u64,
+        limit: u64,
+    },
+    Job {
+        action: jobs::Action,
+    },
+    Forward {
+        port: u16,
+    },
     Inspect {
         hardware: bool,
     },
@@ -289,11 +361,45 @@ fn endpoint(s: &str) -> Result<(String, String)> {
     ensure!(!p.is_empty(), "Empty path");
     Ok((d.into(), p.into()))
 }
-fn dispatch(cmd: Cmd, timeout: u64) -> Result<Value> {
+fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
     use Cmd::*;
     let mut input = None;
     let mut output = None;
     let (device, action) = match cmd {
+        Mcp { profile } => return mcp::serve(profile),
+        Forward {
+            device,
+            port,
+            local_port,
+        } => return forward::cli(device, port, local_port.unwrap_or(port)),
+        Service { action } => return service::run(action),
+        Session { action } => return terminal::session(action),
+        Sessions { device } => {
+            return terminal::call(&device, jobs::Action::List { terminals: true });
+        }
+        Ps { device } => return terminal::call(&device, jobs::Action::List { terminals: false }),
+        Stop { device, id } => return terminal::call(&device, jobs::Action::Stop { id }),
+        Logs {
+            device,
+            id,
+            cursor,
+            follow,
+        } => return terminal::logs(&device, id, cursor, follow, json),
+        Attach { target, cursor } => {
+            let (device, id) = endpoint(&target)?;
+            return terminal::attach(device, id, cursor);
+        }
+        Share { name, shell } => {
+            terminal::call(
+                "local",
+                jobs::Action::Create {
+                    name: name.clone(),
+                    shell,
+                    cwd: Some(std::env::current_dir()?.to_string_lossy().into_owned()),
+                },
+            )?;
+            return terminal::attach("local".into(), name, 0);
+        }
         Serve { auto } => return transport::serve(auto),
         Bridge { stdio: true } => return transport::bridge(),
         Bridge { .. } => bail!("Expected --stdio"),
@@ -312,9 +418,21 @@ fn dispatch(cmd: Cmd, timeout: u64) -> Result<Value> {
             device,
             cwd,
             script,
+            background,
             upload,
             args,
         } => {
+            if background {
+                ensure!(
+                    !upload
+                        && script.python.is_none()
+                        && script.bash.is_none()
+                        && script.node.is_none()
+                        && script.powershell.is_none(),
+                    "Use --background -- PROGRAM ARGS"
+                );
+                return terminal::call(&device, jobs::Action::Start { argv: args, cwd });
+            }
             let (runtime, p) = [
                 ("python", script.python),
                 ("node", script.node),
@@ -433,7 +551,7 @@ fn dispatch(cmd: Cmd, timeout: u64) -> Result<Value> {
 }
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-    match dispatch(cli.cmd, cli.timeout) {
+    match dispatch(cli.cmd, cli.timeout, cli.json) {
         Ok(v) => {
             if v.is_null() {
                 return 0.into();

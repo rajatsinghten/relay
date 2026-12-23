@@ -60,6 +60,38 @@ pub fn run(req: Request, input: Option<PathBuf>) -> Result<Value> {
     let source = || input.as_deref().context("Missing upload");
     let changed = |path: String| Ok(json!({"path":path,"changed":true}));
     match req.action {
+        Op::View { .. } => bail!("Unexpected viewer operation"),
+        Range {
+            path: p,
+            offset,
+            limit,
+        } => {
+            use std::io::Seek;
+            let p = path(&p)?;
+            ensure!(
+                p.is_file() && (4..=65536).contains(&limit),
+                "Expected file and 4..65536 bytes"
+            );
+            let mut f = fs::File::open(&p)?;
+            let size = f.metadata()?.len();
+            ensure!(offset <= size, "Invalid offset");
+            f.seek(io::SeekFrom::Start(offset))?;
+            let mut buf = vec![];
+            f.take(limit).read_to_end(&mut buf)?;
+            if let Err(e) = std::str::from_utf8(&buf) {
+                ensure!(
+                    e.error_len().is_none() && e.valid_up_to() > 0 && offset + limit < size,
+                    "Invalid UTF-8 range"
+                );
+                buf.truncate(e.valid_up_to());
+            }
+            let next = offset + buf.len() as u64;
+            Ok(
+                json!({"content":String::from_utf8(buf)?,"revision":digest(&p)?,"next_offset":(next<size).then_some(next)}),
+            )
+        }
+        Job { action } => jobs::run(action),
+        Forward { port } => Ok(json!({"port":port})),
         Inspect { hardware } => {
             let mut info = json!({"hostname":sysinfo::System::host_name(),"os":sysinfo::System::long_os_version(),"arch":std::env::consts::ARCH,"cwd":std::env::current_dir()?});
             if hardware {
