@@ -237,6 +237,27 @@ pub fn patch(p: &Path, source: &Path, revision: &str) -> Result<Value> {
     Ok(json!({"path":p,"revision":digest(p)?}))
 }
 
+#[cfg(target_os = "linux")]
+pub fn single(list: &[Entry], max: u64) -> bool {
+    matches!(list,[e] if !e.dir && e.relative.is_empty() && e.size<=max && e.hash.len()==64 && e.hash.bytes().all(|c|c.is_ascii_hexdigit()))
+}
+#[cfg(target_os = "linux")]
+pub fn range(data: &[u8], offset: u64, limit: u64) -> Result<Value> {
+    ensure!(
+        offset <= data.len() as u64 && (4..=65536).contains(&limit),
+        "Invalid range"
+    );
+    let mut end = ((offset + limit) as usize).min(data.len());
+    let s = std::str::from_utf8(data)?;
+    while !s.is_char_boundary(end) {
+        end -= 1
+    }
+    let content = s.get(offset as usize..end).context("Invalid offset")?;
+    Ok(
+        json!({"content":content,"revision":format!("{:x}",Sha256::digest(data)),"next_offset":(end<data.len()).then_some(end)}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

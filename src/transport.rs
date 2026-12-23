@@ -2,7 +2,7 @@ use super::*;
 use interprocess::TryClone;
 use interprocess::local_socket::{ListenerOptions, Stream, prelude::*};
 use std::io::{BufRead, IsTerminal};
-const VERSION: u64 = 2;
+pub const VERSION: u64 = 2;
 const LIMIT: usize = 1024 * 1024;
 pub fn send(w: &mut impl Write, v: &impl Serialize) -> Result<()> {
     let data = serde_json::to_vec(v)?;
@@ -116,7 +116,7 @@ pub fn serve(auto: bool) -> Result<Value> {
 fn respond(conn: &mut Stream, auto: bool, label: &mut &'static str) -> Result<()> {
     send(
         conn,
-        &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect","jobs","pty","forward"]}),
+        &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect","jobs","pty","forward","wasm","sync","catalog"]}),
     )?;
     let version: u64 = recv(conn)?;
     ensure!(version == VERSION, "Incompatible protocol");
@@ -267,14 +267,9 @@ pub fn call(
         let map = profiles()?;
         let host = map.get(device).context("Unknown device")?;
         validate(host)?;
-        let mut child = Command::new("ssh")
+        let mut child = extensions::ssh(device, host)?
             .args([
-                "-T",
-                "-oBatchMode=yes",
-                "-oStrictHostKeyChecking=yes",
-                "-oConnectTimeout=10",
                 "-oClearAllForwardings=yes",
-                "-oForwardAgent=no",
                 "--",
                 host,
                 "relay bridge --stdio",

@@ -18,13 +18,19 @@ def read_until(master, target):
                 return
     raise RuntimeError(repr(buf))
 
-def exercise(stack):
-    import pty
+def exercise(stack, tmux=False):
+    import pty, termios
     agent = Agent(stack)
     master, slave = pty.openpty()
+    termios.tcsetwinsize(slave,(30,100))
     stack.callback(os.close, master)
     stack.callback(os.close, slave)
-    viewer = spawn(stack, "share", "--name", "human", "--shell", "/bin/sh",
+    if tmux:
+        cli("tmux","create","local","--name","human")
+        args = ["attach","local:human"]
+    else:
+        args = ["share","--name","human","--shell","/bin/sh"]
+    viewer = spawn(stack, *args,
                    stdin=slave, stdout=slave, stderr=slave)
     read_until(master, b"Ctrl+G")
     claim = agent.call("attach_session", id="human")
@@ -45,6 +51,12 @@ def exercise(stack):
     assert viewer.wait(timeout=5) == 0
     assert cli("sessions", "local")["jobs"][0]["state"] == "running"
     agent.call("stop_session", id="human")
+    for _ in range(80):
+        if cli("sessions","local")["jobs"][0]["state"] == "exited":
+            break
+        time.sleep(.05)
+    else:
+        raise AssertionError("terminal did not stop")
     agent.close()
     print("Live viewer, takeover, pause, resume and detach passed")
 

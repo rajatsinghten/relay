@@ -9,11 +9,17 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+mod extensions;
 mod files;
 mod forward;
+#[cfg(target_os = "linux")]
+mod gate;
+mod grants;
 mod jobs;
 mod mcp;
+mod sandbox;
 mod service;
+mod sync;
 mod terminal;
 mod transport;
 mod worker;
@@ -34,6 +40,61 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
+    /// Authorize a dedicated, forced-command Linux UID.
+    Grant(grants::Options),
+    Grants,
+    Approvals,
+    Approve {
+        id: uuid::Uuid,
+    },
+    Deny {
+        id: uuid::Uuid,
+    },
+    Revoke {
+        id: uuid::Uuid,
+    },
+    Gate,
+    #[command(hide = true)]
+    Restricted {
+        #[arg(long)]
+        owner: u32,
+    },
+    /// Run an import-free WebAssembly module exporting run(i32) -> i32.
+    Sandbox {
+        device: String,
+        module: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        value: i32,
+    },
+    /// One-way copy. Never mirrors deletion.
+    Sync {
+        source: PathBuf,
+        destination: String,
+        #[arg(long, conflicts_with = "watch")]
+        dry_run: bool,
+        #[arg(long)]
+        watch: bool,
+    },
+    /// Interactive inventory and process monitor.
+    Dashboard {
+        #[arg(default_value = "local")]
+        device: String,
+    },
+    Tmux {
+        #[command(subcommand)]
+        action: extensions::Tmux,
+    },
+    Discover {
+        via: String,
+    },
+    Route {
+        device: String,
+        #[arg(long, conflicts_with = "clear")]
+        fallback: Option<String>,
+        #[arg(long)]
+        clear: bool,
+    },
+
     Sessions {
         device: String,
     },
@@ -219,6 +280,18 @@ struct Search {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
+    Catalog,
+    Probe {
+        path: String,
+    },
+    Wasm {
+        value: i32,
+    },
+    TmuxList,
+    TmuxCapture {
+        pane: String,
+    },
+
     View {
         id: String,
         cursor: u64,
@@ -366,6 +439,44 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
     let mut input = None;
     let mut output = None;
     let (device, action) = match cmd {
+        Grant(opts) => return grants::grant(opts),
+        Grants => return grants::list(false),
+        Approvals => return grants::list(true),
+        Approve { id } => return grants::decide(id, true),
+        Deny { id } => return grants::decide(id, false),
+        Revoke { id } => return grants::revoke(id),
+        #[cfg(target_os = "linux")]
+        Gate => return gate::serve(),
+        #[cfg(target_os = "linux")]
+        Restricted { owner } => return gate::bridge(owner),
+        #[cfg(not(target_os = "linux"))]
+        Gate | Restricted { .. } => bail!("Restricted hosting requires Linux"),
+        Sandbox {
+            device,
+            module,
+            value,
+        } => {
+            ensure!(
+                module.is_file() && module.metadata()?.len() <= 262144,
+                "Expected module up to 256 KiB"
+            );
+            input = Some(module);
+            (device, Op::Wasm { value })
+        }
+        Sync {
+            source,
+            destination,
+            dry_run,
+            watch,
+        } => return sync::run(source, &destination, dry_run, watch),
+        Dashboard { device } => return extensions::dashboard(&device),
+        Tmux { action } => return extensions::tmux(action),
+        Discover { via } => return extensions::discover(&via),
+        Route {
+            device,
+            fallback,
+            clear,
+        } => return extensions::route(&device, fallback, clear),
         Mcp { profile } => return mcp::serve(profile),
         Forward {
             device,

@@ -1,6 +1,6 @@
 [package]
 name = "relay-terminal"
-version = "0.2.0"
+version = "1.0.0"
 edition = "2024"
 publish = false
 
@@ -25,9 +25,11 @@ diffy = "0.4"
 sysinfo = "0.33"
 wait-timeout = "0.2"
 portable-pty = "0.9"
+wasmi = { version="2", default-features=false,features=["std","validate","stable","portable-dispatch"] }
+
 rmcp = {version="1",features=["transport-io"]}
 tokio = {version="1",features=["rt-multi-thread","macros"]}
-uuid = {version="1",features=["v4"]}
+uuid = {version="1",features=["v4","serde"]}
 crossterm = "0.29"
 ctrlc = "3"
 toml = "0.9"

@@ -29,22 +29,12 @@ impl Drop for Forward {
         }
     }
 }
-fn tunnel(client: Arc<TcpStream>, host: Option<String>, port: u16) -> Result<()> {
+fn tunnel(client: Arc<TcpStream>, host: Option<(String, String)>, port: u16) -> Result<()> {
     let mut output = client.as_ref();
     let peer = client.clone();
-    if let Some(host) = host {
-        let mut child = Command::new("ssh")
-            .args([
-                "-T",
-                "-oBatchMode=yes",
-                "-oStrictHostKeyChecking=yes",
-                "-oConnectTimeout=10",
-                "-oForwardAgent=no",
-                "-W",
-                &format!("127.0.0.1:{port}"),
-                "--",
-                &host,
-            ])
+    if let Some((device, host)) = host {
+        let mut child = extensions::ssh(&device, &host)?
+            .args(["-W", &format!("127.0.0.1:{port}"), "--", &host])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()?;
@@ -80,7 +70,7 @@ pub fn open(d: &str, port: u16, local: u16) -> Result<Forward> {
     } else {
         let host = profiles()?.remove(d).context("Unknown device")?;
         transport::validate(&host)?;
-        Some(host)
+        Some((d.to_owned(), host))
     };
     transport::call(d, Op::Forward { port }, 120, None, None)?;
     listener.set_nonblocking(true)?;

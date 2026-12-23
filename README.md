@@ -2,7 +2,15 @@
 
 Run a command, move a project, or execute a local script on a trusted computer over SSH. Relay is a Rust CLI with a per-user receiver. It works locally over IPC and across reachable networks through your existing SSH configuration.
 
-**Phase 4 developer preview (0.2.0).** Use only on accounts you control. Every accepted request has the receiver user's full privileges. SSH users with normal shell access can bypass Relay prompts. No sandbox, folder-only grants, agent identity isolation, or elevation controls are provided.
+**Relay 1.0.0.** Choose the trust model before connecting. The quick start below uses full user privileges. For a limited agent, follow the [Linux restricted receiver guide](SECURITY.md) with a dedicated SSH account. Ordinary SSH users can bypass Relay prompts. A CLI profile is not an isolation boundary.
+
+| Feature | Verified target scope |
+| --- | --- |
+| Trusted receiver, CLI, MCP, sync, compute sandbox | macOS, Windows and Linux native builds |
+| Restricted SSH hosting | Linux with openat2 and procfs, dedicated identity required |
+| Managed tmux and existing pane inspection | Linux with tmux installed |
+| Terminal takeover and dashboard UI tests | macOS and Linux |
+| Direct SSH, catalog and optional jump fallback | Tested from macOS to Linux |
 
 ## Try it locally
 
@@ -39,7 +47,7 @@ relay exec office --json --timeout 30 -- python --version
 relay exec office --shell 'echo hello'
 ```
 
-Keep the alias registered for the examples below. Use `relay remove office` to forget it when finished. Each invocation opens its own connection. In this preview `connect` and `doctor` both probe the receiver. Removing an alias forgets the profile on this computer. Revoke SSH credentials on the target to remove access.
+Keep the alias registered for the examples below. Use `relay remove office` to forget it when finished. Each invocation opens its own connection. Both `connect` and `doctor` probe the receiver. Removing an alias forgets the profile on this computer. Revoke SSH credentials on the target to remove access.
 
 ## Files and scripts
 
@@ -68,7 +76,7 @@ Scripts require the interpreter on the target. Python uses python3 on Unix and p
 - Foreground timeout defaults to 120 seconds and returns 124. Descendants may survive termination. Approval and transport waits have no deadline. Disconnected commands may finish without a retrievable result. Check effects before retrying.
 - Search pages contain up to 100 paths. Pass the returned cursor with `--cursor`. Grep is a literal UTF-8 search up to 4 MiB per file. Cat reads up to 128 KiB. Transfers use 64 KiB chunks and a 1 MiB manifest frame limit with at most 3,000 entries.
 - State lives under the platform config directory in `relay`, or a dedicated private directory set by RELAY_HOME. Use a short path for Unix sockets. The receiver and bridge need the same location. Audit metadata is appended to audit.jsonl without automatic rotation.
-- Protocol 2 requires matching preview builds on controller and target. See [DESIGN.md](DESIGN.md) for future work, including enforced restricted access.
+- Protocol 2 requires matching builds on controller and target. See [DESIGN.md](DESIGN.md) for the design and [SECURITY.md](SECURITY.md) for current enforcement.
 
 ## Persistent processes and terminals
 
@@ -98,6 +106,36 @@ On the target, watch with `relay attach local:app` or create a visible shell fro
 - **Typing** revokes the agent writer lease and pauses automated input. Commands already running continue. Ctrl+C sends an interrupt through the terminal.
 - **Ctrl+G** resumes access. Agents must acquire a new lease. A lease expires after 30 seconds without input. Acknowledged input means delivery to the shell, not successful command execution.
 
+## Dashboard and tmux
+
+Run `relay dashboard office` for the registered device inventory, remote jobs, remote terminals, local owner grants and local approvals. Use Tab or arrow keys to navigate, d for details, r to refresh and q to quit. Administrative decisions use the separate owner CLI.
+
+On a Linux receiver with tmux installed, `relay tmux list office` and `relay tmux capture office '%0'` inspect the default tmux server. Existing third-party panes support read-only snapshots because Relay cannot mediate input from their other clients. For interactive control, `relay tmux create office --name review` starts a new isolated tmux server inside a managed PTY. Use `relay attach office:review` and the normal session commands. Detach using Ctrl+] to keep the managed session active. Stopping the managed client also shuts down its private tmux server.
+
+## One-way sync
+
+```sh
+relay sync ./app 'office:~/app' --dry-run
+relay sync ./app 'office:~/app'
+relay sync ./app 'office:~/app' --watch
+```
+
+The destination parent must exist. Use absolute destinations for local sync and grant-relative paths for restricted devices. Sync checks revisions before replacing previously synchronized files, refuses unrelated destination changes and never mirrors deletions. The first pass accepts identical files. Conflicts stop the run. Inspect both copies and reconcile manually before retrying. Each file commits independently. A failed pass can leave earlier files updated. Watch polls every two seconds after the previous pass finishes. For remote devices each metadata check opens a connection, so start with small projects.
+
+Review the dry run for secrets. Common VCS, dependency and cache directories, .env variants, several credentials files and private key extensions are skipped. This heuristic cannot identify arbitrary credentials. Symlinks and special files stop the operation. Use trusted source and destination trees without concurrent path manipulation. File metadata is not mirrored. Restricted devices require durable grants for multi-request workflows.
+
+## Discovery and fallback
+
+Direct SSH remains the default. Optionally put a `catalog.json` map such as `{"builder":"dev@builder.example"}` in the Relay state directory of a trusted reachable receiver. Run `relay discover office` to retrieve it over authenticated SSH. Verify the advertised identity independently, enroll its host key, and register the chosen alias with `relay add`. Discovery never enrolls keys or modifies profiles.
+
+```sh
+relay route office --fallback my-jump
+relay doctor office
+relay route office --clear
+```
+
+Use an existing SSH config alias for the jump host, with its own verified key, StrictHostKeyChecking yes and BatchMode yes. It must reach the target and allow TCP forwarding to its SSH port. The primary alias must have a direct route configuration without ProxyCommand or ProxyJump. With fallback enabled, Relay checks TCP reachability first and uses OpenSSH ProxyJump only when the direct TCP path fails. It reports fallback on stderr. Authentication, host key failures and ambiguous command results never trigger an automatic retry. The target host key is still checked end to end. This self-hosted option requires a reachable jump host and does not perform automatic NAT traversal or short-code pairing.
+
 ## Preview a remote server locally
 
 ```sh
@@ -117,7 +155,7 @@ Run `relay mcp` over stdio for local-only operation from the current workspace. 
 ```toml
 devices = ["office"]
 workspace = "/absolute/path/to/project"
-# Optional tool allowlist. Omit this key to expose all 27 tools.
+# Optional tool allowlist. Omit this key to expose all 28 tools.
 # tools = ["list_machines", "inspect_machine", "list_directory", "read_file"]
 ```
 
@@ -151,9 +189,9 @@ relay service uninstall
 
 Relay registers a LaunchAgent on macOS, a systemd user service on Linux, or a scheduled task on Windows. Service privileges, PATH and working directory can differ from a terminal. Use absolute paths. Windows may require administrative rights to register a logon trigger.
 
-## Preview packages and tests
+## Release packages and tests
 
-GitHub Actions produces a standalone binary, a platform-specific npm tarball, and SHA256SUMS for each passing native runner. Download the artifact for your OS and CPU. Verify the checksum before installing. On Unix, restore executable permissions with `chmod +x relay` if needed. Install the tarball with `npm install -g ./FILE.tgz`. These private preview builds are unsigned and unpublished. The npm launcher requires Node 18 or newer. The native CLI has no Node dependency.
+GitHub Actions produces a standalone binary, a platform-specific npm tarball, and SHA256SUMS for each passing native runner. Download the artifact for your OS and CPU. Verify the checksum before installing. On Unix, restore executable permissions with `chmod +x relay` if needed. Install the tarball with `npm install -g ./FILE.tgz`. These private builds are unsigned and unpublished. The npm launcher requires Node 18 or newer. The native CLI has no Node dependency.
 
 ```sh
 cargo fmt --check
@@ -161,6 +199,9 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
 python3 tests/preview.py target/debug/relay
+python3 tests/extensions.py target/debug/relay
+python3 tests/dashboard.py target/debug/relay  # Unix
+tests/isolation.sh  # Linux with Docker, disposable restricted SSH and tmux tests
 python3 tests/takeover.py target/debug/relay  # Unix
 python3 tests/login.py target/debug/relay     # macOS/Linux, stub service manager
 cargo build --locked --release

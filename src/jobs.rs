@@ -41,6 +41,10 @@ pub fn init() -> Result<()> {
 }
 #[derive(Serialize, Deserialize, Debug)]
 pub enum Action {
+    Tmux {
+        name: String,
+        cwd: Option<String>,
+    },
     Start {
         argv: Vec<String>,
         cwd: Option<String>,
@@ -242,6 +246,8 @@ impl Process {
     }
 }
 fn start(name: Option<String>, argv: Vec<String>, cwd: Option<String>) -> Result<Value> {
+    // Only the managed tmux constructor below supplies additional PTY arguments.
+    let managed_tmux = (name.is_some() && argv.len() > 1).then(|| argv[2].clone());
     let mut all = table().lock().unwrap();
     ensure!(all.len() < 256, "Too many retained jobs");
     if let Some(ref n) = name {
@@ -287,6 +293,7 @@ fn start(name: Option<String>, argv: Vec<String>, cwd: Option<String>) -> Result
         })?;
         let mut cmd = CommandBuilder::new(exe);
         cmd.cwd(dir);
+        cmd.args(&argv[1..]);
         cmd.env("TERM", "xterm-256color");
         let reader = pair.master.try_clone_reader()?;
         let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
@@ -356,6 +363,11 @@ fn start(name: Option<String>, argv: Vec<String>, cwd: Option<String>) -> Result
             thread::sleep(Duration::from_millis(25));
         };
         drop(process);
+        if let Some(socket) = managed_tmux {
+            let _ = Command::new("tmux")
+                .args(["-L", &socket, "kill-server"])
+                .output();
+        }
         let master = {
             let mut j = job.lock().unwrap();
             j.writer.take();
@@ -380,6 +392,21 @@ fn start(name: Option<String>, argv: Vec<String>, cwd: Option<String>) -> Result
 pub fn run(action: Action) -> Result<Value> {
     use Action::*;
     let id = match &action {
+        Tmux { name, cwd } => {
+            ensure!(cfg!(target_os = "linux"), "Managed tmux requires Linux");
+            return start(
+                Some(name.clone()),
+                vec![
+                    "tmux".into(),
+                    "-L".into(),
+                    format!("relay-{}", Uuid::new_v4()),
+                    "-f".into(),
+                    "/dev/null".into(),
+                    "new-session".into(),
+                ],
+                cwd.clone(),
+            );
+        }
         Start { argv, cwd } => return start(None, argv.clone(), cwd.clone()),
         Create { name, shell, cwd } => {
             return start(
@@ -514,6 +541,9 @@ pub fn run(action: Action) -> Result<Value> {
 }
 
 pub fn resize_viewer(id: &str, cols: u16, rows: u16) -> Result<()> {
+    if rows == 0 || cols == 0 {
+        return Ok(());
+    }
     let h = find(id)?;
     let j = h.lock().unwrap();
     if j.lease

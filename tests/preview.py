@@ -110,6 +110,8 @@ def scenario(stack, root):
     assert call("execute_command", argv=[PYTHON, "-c", "print(42)"])["stdout"].strip() == "42"
     assert call("run_script", interpreter="python", source="print(23)")["stdout"].strip() == "23"
 
+    Path("identity.wasm").write_bytes(bytes.fromhex("0061736d0100000001060160017f017f030201000707010372756e00000a0601040020000b"))
+    assert call("run_sandbox", local_path="identity.wasm", value=-42)["value"] == -42
     job = call("start_process", argv=[PYTHON, "-u", "-c",
         "import time;print(123);time.sleep(.25);print(456)"])["id"]
     assert call("list_processes")["jobs"]

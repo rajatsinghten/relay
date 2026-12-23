@@ -88,6 +88,11 @@ const TOOLS: &[(&str, &str, &str)] = &[
         "Run inline source or a local_path with python, node, bash or powershell",
         "interpreter source? local_path? mode? args? cwd? timeout?",
     ),
+    (
+        "run_sandbox",
+        "Run a local import-free WebAssembly module with an i32 value",
+        "local_path value",
+    ),
     ("list_processes", "List managed jobs", ""),
     (
         "read_output",
@@ -148,6 +153,9 @@ impl Server {
                     required.push(k)
                 }
                 props[k] = match k {
+                    "value" => {
+                        json!({"type":"integer","minimum":-2147483648_i64,"maximum":2147483647})
+                    }
                     "port" | "local_port" | "cursor" | "offset" | "limit" | "timeout" => {
                         json!({"type":"integer","minimum":0})
                     }
@@ -184,6 +192,7 @@ impl Server {
         for (k, v) in a.as_object().context("Expected object")? {
             let valid = match props[k]["type"].as_str() {
                 Some("string") => v.is_string(),
+                Some("integer") if k == "value" => v.as_i64().is_some(),
                 Some("integer") => v.is_u64(),
                 Some("array") => v.as_array().is_some_and(|a| a.iter().all(Value::is_string)),
                 Some("boolean") => v.is_boolean(),
@@ -292,6 +301,17 @@ impl Server {
                     argv,
                     shell,
                     cwd: string("cwd"),
+                }
+            }
+            "run_sandbox" => {
+                let module = self.local(&required("local_path")?, false)?;
+                ensure!(
+                    module.is_file() && module.metadata()?.len() <= 262144,
+                    "Expected module up to 256 KiB"
+                );
+                input = Some(module);
+                Op::Wasm {
+                    value: a["value"].as_i64().context("Expected value")?.try_into()?,
                 }
             }
             "run_script" => {

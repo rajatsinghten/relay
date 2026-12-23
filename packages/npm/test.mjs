@@ -1,7 +1,7 @@
 import {execSync} from "node:child_process";
 import {readdirSync, mkdtempSync} from "node:fs";
 import {join,resolve} from "node:path";
-const dir = join("target", "preview", process.platform + "-" + process.arch);
+const dir = join("target", "packages", process.platform + "-" + process.arch);
 const file = readdirSync(dir).find(path => path.endsWith(".tgz"));
 const install = mkdtempSync(join("target", "npm-test-"));
 execSync(`npm install --offline --no-audit --no-fund --ignore-scripts "${resolve(dir, file)}"`, {cwd: install});

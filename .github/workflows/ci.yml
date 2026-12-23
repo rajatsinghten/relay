@@ -28,14 +28,22 @@ jobs:
         timeout-minutes: 2
       - if: runner.os != 'Windows'
         run: python tests/login.py target/debug/relay
+      - run: python tests/extensions.py target/debug/relay
+        timeout-minutes: 3
+      - if: runner.os != 'Windows'
+        run: python tests/dashboard.py target/debug/relay
+        timeout-minutes: 2
+      - if: runner.os == 'Linux'
+        run: tests/isolation.sh
+        timeout-minutes: 6
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
       - run: cargo build --locked --release
       - run: node packages/npm/pack.mjs
       - run: node packages/npm/test.mjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
-          name: relay-preview-${{ runner.os }}-${{ runner.arch }}
-          path: target/preview/
+          name: relay-${{ runner.os }}-${{ runner.arch }}
+          path: target/packages/
           if-no-files-found: error
