@@ -136,24 +136,36 @@ fn controller_receiver() {
 fn pty_feasibility() {
     use portable_pty::{CommandBuilder, PtySize, native_pty_system};
     let pair = native_pty_system().openpty(PtySize::default()).unwrap();
-    let mut cmd = CommandBuilder::new(if cfg!(windows) { "cmd.exe" } else { "/bin/sh" });
-    cmd.args([if cfg!(windows) { "/C" } else { "-c" }, "echo relay-ready"]);
-    let mut child = pair.slave.spawn_command(cmd).unwrap();
-    drop(pair.slave);
+    let mut cmd = CommandBuilder::new(if cfg!(windows) { "python" } else { "python3" });
+    cmd.args(["-c", "print('relay-ready',flush=True)"]);
     let mut reader = pair.master.try_clone_reader().unwrap();
-    let mut buf = [0; 4096];
-    let mut output = Vec::new();
-    while let Ok(n) = reader.read(&mut buf) {
-        if n == 0 {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // ConPTY may flush its final output only when its owner closes the console.
+    std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let _ = reader.read_to_end(&mut output);
+        let _ = tx.send(output);
+    });
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
             break;
         }
-        output.extend_from_slice(&buf[..n]);
-        if String::from_utf8_lossy(&output).contains("relay-ready") {
-            break;
+        if start.elapsed() > Duration::from_secs(15) {
+            let _ = child.kill();
+            panic!("PTY child failed to exit");
         }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(child.wait().unwrap().success());
-    assert!(String::from_utf8_lossy(&output).contains("relay-ready"));
+    drop(child);
+    drop(pair);
+    let output = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("PTY reader did not close");
+    let text = String::from_utf8_lossy(&output);
+    assert!(text.contains("relay-ready"), "{text:?}");
 }
 
 #[test]
