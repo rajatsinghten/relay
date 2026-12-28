@@ -72,6 +72,11 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
             os.write(master, b"RELAY_MENU_TEST=939; echo $((12+22))\r")
             read_until(master, b"34")
             os.write(master, b"\x1d")
-        assert view.wait(timeout=8) == 0
+        status = view.wait(timeout=8)
+        if status:
+            remaining = b""
+            while select.select([master], [], [], 0)[0]:
+                remaining += os.read(master, 8192)
+            raise AssertionError((resume, status, remaining[-1500:]))
         assert termios.tcgetattr(slave) == original
     print("Opening, detaching and resuming a shell passed")

@@ -44,8 +44,15 @@ pub fn bridge() -> Result<Value> {
     let mut input = conn.try_clone()?;
     std::thread::spawn(move || {
         let _ = io::copy(&mut io::stdin().lock(), &mut input);
-        // The other cloned handle is still draining the final response.
-        // Wake a viewer waiting for a frame if SSH stdin closes abruptly.
+        // Wake a waiting viewer without leaving unread bytes on detach.
+        // Linux resets a socket closed with pending input, losing a clean EOF.
+        #[cfg(unix)]
+        {
+            let Stream::UdSocket(socket) = input;
+            let _ = socket.inner().shutdown(std::net::Shutdown::Write);
+        }
+        // Named pipes have no half-close. Wake the reader with an empty frame.
+        #[cfg(windows)]
         let _ = input.write_all(&0_u32.to_be_bytes());
     });
     let mut out = io::stdout().lock();
