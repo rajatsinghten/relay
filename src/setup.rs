@@ -1,0 +1,132 @@
+//! Only the fixed OS setup step runs elevated. Relay stays under the user's account.
+use super::*;
+
+#[cfg(windows)]
+fn powershell() -> Command {
+    let mut cmd = Command::new("powershell.exe");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command"]);
+    cmd
+}
+
+pub fn ready(server: bool) -> bool {
+    #[cfg(windows)]
+    if server && !powershell()
+        .arg("if ((Get-Service sshd -ErrorAction SilentlyContinue).Status -ne 'Running') { exit 1 }")
+        .status().is_ok_and(|s| s.success()) {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    if server && !quiet("/bin/launchctl", &["print", "system/com.openssh.sshd"]) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if server
+        && !quiet(
+            "systemctl",
+            &[
+                "is-active",
+                "--quiet",
+                "ssh.service",
+                "sshd.service",
+                "ssh.socket",
+                "sshd.socket",
+            ],
+        )
+    {
+        return false;
+    }
+    quiet("ssh", &["-V"])
+}
+fn quiet(program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(windows)]
+fn install(server: bool) -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let script = format!(
+        "$server = ${}\n{}",
+        server,
+        include_str!("../deploy/openssh-windows.ps1")
+    );
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    let status = powershell().arg(format!(
+        "$ErrorActionPreference='Stop'; $p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile -EncodedCommand {encoded}'; exit $p.ExitCode"
+    )).status()?;
+    ensure!(
+        status.code() != Some(42),
+        "Restart Windows and open Relay again to finish OpenSSH setup"
+    );
+    ensure!(
+        status.success(),
+        "Windows OpenSSH setup was cancelled or failed. Check Optional Features and Windows Update"
+    );
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn install(server: bool) -> Result<()> {
+    ensure!(
+        Path::new("/usr/bin/ssh").is_file() && Path::new("/usr/sbin/sshd").is_file(),
+        "macOS includes OpenSSH. Check for missing system files or macOS updates"
+    );
+    if server {
+        let status = Command::new("/usr/bin/sudo")
+            .args(["/usr/sbin/systemsetup", "-setremotelogin", "on"])
+            .status()?;
+        ensure!(
+            status.success(),
+            "In System Settings → General → Sharing, turn on Remote Login for the intended user"
+        );
+    }
+    Ok(())
+}
+#[cfg(target_os = "linux")]
+fn install(server: bool) -> Result<()> {
+    let mut cmd = if unsafe { libc::geteuid() } == 0 {
+        Command::new("/bin/sh")
+    } else {
+        let mut cmd = Command::new("/usr/bin/sudo");
+        cmd.arg("/bin/sh");
+        cmd
+    };
+    let status = cmd
+        .args([
+            "-c",
+            include_str!("../deploy/openssh-linux.sh"),
+            "relay-setup",
+            if server { "server" } else { "client" },
+        ])
+        .status()
+        .context("Start SSH setup with sudo")?;
+    ensure!(
+        status.success(),
+        "OpenSSH setup failed or was cancelled. Check the package manager and service output above"
+    );
+    Ok(())
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn install(_: bool) -> Result<()> {
+    bail!("Install OpenSSH using your operating system's package manager")
+}
+
+pub fn configure(server: bool) -> Result<()> {
+    if !ready(server) {
+        install(server)?;
+    }
+    ensure!(
+        ready(server),
+        "OpenSSH is not ready. Reopen the terminal to refresh PATH. On macOS check System Settings → General → Sharing → Remote Login"
+    );
+    println!("OpenSSH is ready. Run relay to open the menu.");
+    Ok(())
+}

@@ -16,9 +16,12 @@ mod forward;
 mod gate;
 mod grants;
 mod jobs;
+mod login;
 mod mcp;
+mod menu;
 mod sandbox;
 mod service;
+mod setup;
 mod sync;
 mod terminal;
 mod transport;
@@ -143,6 +146,8 @@ enum Cmd {
         profile: Option<String>,
     },
 
+    /// Check or install OpenSSH interactively.
+    Setup,
     /// Start the receiver. Only for trusted full-account SSH users.
     Serve {
         #[arg(long)]
@@ -162,6 +167,17 @@ enum Cmd {
         name: String,
     },
     Devices,
+    /// Authenticate once via OpenSSH for CLI and MCP (macOS/Linux).
+    Login {
+        device: String,
+        /// Use the per-user Windows installer under LOCALAPPDATA (cmd.exe).
+        #[arg(long)]
+        windows: bool,
+    },
+    /// End the shared SSH connection, including active channels.
+    Logout {
+        device: String,
+    },
     Connect {
         device: String,
     },
@@ -420,6 +436,8 @@ fn profile(name: String, ssh: Option<String>) -> Result<Value> {
             "Alias already registered"
         );
     } else {
+        #[cfg(unix)]
+        login::session(&name, None)?;
         map.remove(&name).context("Unknown alias")?;
     }
     let dir = home()?;
@@ -511,12 +529,15 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             )?;
             return terminal::attach("local".into(), name, 0);
         }
+        Setup => return menu::setup_menu(),
         Serve { auto } => return transport::serve(auto),
         Bridge { stdio: true } => return transport::bridge(),
         Bridge { .. } => bail!("Expected --stdio"),
         Devices => return Ok(json!({"local":true,"profiles":profiles()?})),
         Add { name, ssh } => return profile(name, Some(ssh)),
         Remove { name } => return profile(name, None),
+        Login { device, windows } => return login::session(&device, Some(windows)),
+        Logout { device } => return login::session(&device, None),
         Connect { device } | Doctor { device } => (device, Op::Inspect { hardware: false }),
         Inspect { device, hardware } => (device, Op::Inspect { hardware }),
         Exec {
@@ -661,6 +682,16 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
     transport::call(&device, action, timeout, input, output)
 }
 fn main() -> std::process::ExitCode {
+    use std::io::IsTerminal;
+    if std::env::args_os().len() == 1 && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return match menu::run() {
+            Ok(()) => 0.into(),
+            Err(e) => {
+                eprintln!("relay: {e:#}");
+                1.into()
+            }
+        };
+    }
     let cli = Cli::parse();
     match dispatch(cli.cmd, cli.timeout, cli.json) {
         Ok(v) => {

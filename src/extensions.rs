@@ -95,12 +95,21 @@ pub fn route(device: &str, fallback: Option<String>, clear: bool) -> Result<Valu
 }
 /// Decide the route before sending any request. Never retry a mutation or a
 /// failed host-key check via another connection.
-pub fn ssh(device: &str, host: &str) -> Result<Command> {
+pub fn ssh(device: &str, host: &str) -> Result<(Command, &'static str)> {
+    let mut cmd = ssh_base(device, host, true)?;
+    let bridge = login::configure(&mut cmd, device, host)?;
+    Ok((cmd, bridge))
+}
+pub fn ssh_base(device: &str, host: &str, batch: bool) -> Result<Command> {
     transport::validate(host)?;
     let mut cmd = Command::new("ssh");
     cmd.args([
         "-T",
-        "-oBatchMode=yes",
+        if batch {
+            "-oBatchMode=yes"
+        } else {
+            "-oBatchMode=no"
+        },
         "-oStrictHostKeyChecking=yes",
         "-oConnectTimeout=10",
         "-oForwardAgent=no",
@@ -140,7 +149,7 @@ pub fn catalog() -> Result<Value> {
 pub fn discover(via: &str) -> Result<Value> {
     transport::call(via, Op::Catalog, 120, None, None)
 }
-struct Restore;
+pub(crate) struct Restore;
 impl Drop for Restore {
     fn drop(&mut self) {
         let _ = crossterm::terminal::disable_raw_mode();

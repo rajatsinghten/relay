@@ -267,13 +267,9 @@ pub fn call(
         let map = profiles()?;
         let host = map.get(device).context("Unknown device")?;
         validate(host)?;
-        let mut child = extensions::ssh(device, host)?
-            .args([
-                "-oClearAllForwardings=yes",
-                "--",
-                host,
-                "relay bridge --stdio",
-            ])
+        let (mut ssh, bridge) = extensions::ssh(device, host)?;
+        let mut child = ssh
+            .args(["-oClearAllForwardings=yes", "--", host, bridge])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

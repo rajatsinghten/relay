@@ -34,6 +34,7 @@ fn tunnel(client: Arc<TcpStream>, host: Option<(String, String)>, port: u16) -> 
     let peer = client.clone();
     if let Some((device, host)) = host {
         let mut child = extensions::ssh(&device, &host)?
+            .0
             .args(["-W", &format!("127.0.0.1:{port}"), "--", &host])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -4,30 +4,41 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const { platform, arch } = process;
+const cross = {
+  "x86_64-pc-windows-gnu": ["win32", "x64"],
+  "x86_64-unknown-linux-gnu": ["linux", "x64"],
+};
+const target = process.argv[2];
+if (target && !Object.hasOwn(cross, target)) throw Error("Unsupported package target");
+const [platform, arch] = target ? cross[target] : [process.platform, process.arch];
 const binary = platform === "win32" ? "relay.exe" : "relay";
-const source = join("target", "release", binary);
+const source = join("target", target || "", "release", binary);
 const version = readFileSync("Cargo.toml", "utf8").match(/^version = "([^"]+)"/m)[1];
 const output = join("target", "packages", platform + "-" + arch);
-const stage = join("target", "npm-stage");
+const stage = join("target", "npm-stage", platform + "-" + arch);
 mkdirSync(output, { recursive: true });
 mkdirSync(stage, { recursive: true });
-for (const [from, to] of [[source, binary], ["packages/npm/relay.cjs", "relay.cjs"], ["README.md", "README.md"], ["SECURITY.md", "SECURITY.md"]]) {
+for (const [from, to] of [[source, binary], ["packages/npm/relay.cjs", "relay.cjs"], ["packages/npm/setup.cjs", "setup.cjs"], ["README.md", "README.md"], ["SECURITY.md", "SECURITY.md"]]) {
   copyFileSync(from, join(stage, to));
   if (!to.endsWith(".md")) chmodSync(join(stage, to), 0o755);
 }
 copyFileSync(source, join(output, binary));
+const installer = platform === "win32" ? "install.cmd" : "install.sh";
+const digest = createHash("sha256").update(readFileSync(source)).digest("hex");
+const template = readFileSync(join("packages", installer), "utf8");
+writeFileSync(join(output, installer), template.replaceAll("BINARYHASH", digest), {mode: 0o755});
 const docs = ["README.md", "SECURITY.md", "deploy/sshd_config.restricted", "deploy/check-sshd.sh"];
 mkdirSync(join(output,"deploy"),{recursive:true});
 for (const doc of docs) copyFileSync(doc,join(output,doc));
 writeFileSync(join(stage, "package.json"), JSON.stringify({
   name: "@relaydev/cli", version,
   private: true, bin: {relay: "relay.cjs"}, os: [platform], cpu: [arch],
-  files: ["relay.cjs", binary, "SECURITY.md"], engines: {node: ">=18"}
+  scripts: {postinstall: "node setup.cjs"},
+  files: ["relay.cjs", "setup.cjs", binary, "SECURITY.md"], engines: {node: ">=18"}
 }, null, 2));
 const pack = Object.values(JSON.parse(execSync("npm pack --json --ignore-scripts", { cwd: stage, encoding: "utf8" })))[0];
 copyFileSync(join(stage, pack.filename), join(output, pack.filename));
-writeFileSync(join(output, "SHA256SUMS"), [binary, pack.filename, ...docs].map(file =>
+writeFileSync(join(output, "SHA256SUMS"), [binary, installer, pack.filename, ...docs].map(file =>
   createHash("sha256").update(readFileSync(join(output, file))).digest("hex") + "  " + file + "\n"
 ).join(""));
 console.log(join(output, pack.filename));

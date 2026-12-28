@@ -14,6 +14,31 @@ Relay lets you run commands, edit files, and share live terminals across compute
 | Terminal takeover and dashboard UI tests | macOS and Linux |
 | Direct SSH, catalog and optional jump fallback | Tested from macOS to Linux |
 
+## Install Relay and OpenSSH
+
+Extract the native package for your machine. Close any running copy before upgrading. An upgrade saves a backup if the installed binary differs.
+
+- **Windows** — double-click `install.cmd` as your regular user. Relay installs under `%LOCALAPPDATA%\Programs\Relay` and updates your user PATH. Open a fresh terminal afterward.
+- **macOS and Linux** — run `sh install.sh` from the extracted folder. The installer uses `~/.local/bin`. If this directory is outside your PATH, the installer prints the line to add to your shell profile.
+
+Choose **Connect** on the controlling machine to check or install the SSH client. Choose **Serve and connect** on the receiving machine and confirm **Enable SSH** to allow remote sign-in. **Skip** leaves SSH unchanged. Return to this screen anytime with **relay → Set up SSH**. Noninteractive installs defer setup. For npm, use a foreground install to see the setup screen during installation.
+
+| System | What happens when SSH is missing or stopped |
+| --- | --- |
+| Windows | Windows requests elevation for Optional Features and starts sshd. Windows may create a firewall rule or require a restart. |
+| macOS | Relay uses built-in OpenSSH and requests admin access to enable Remote Login. If macOS blocks this, use System Settings → General → Sharing → Remote Login and choose allowed users. |
+| Linux | Relay uses apt, dnf, pacman or zypper. Automatic server startup requires systemd. On other distributions install OpenSSH with your system package manager. |
+
+Enabling SSH can leave remote sign-in available after Relay exits. Review allowed users and firewall rules. Relay does not replace your SSH keys or configure router ports. Stopping the Relay receiver ends Relay access without disabling SSH.
+
+## Interactive menu
+
+Run `relay` in a terminal. Use ↑ and ↓ to move, Enter to select and Esc to go back.
+
+- **Serve → Auto until stopped → Start auto mode** skips individual approvals until Ctrl+C. Manual review is the default. Auto mode requires confirmation and grants **every client reaching this receiver full access as your user**.
+- **Connect** lets you add a verified SSH destination, sign in on a Mac or Linux controller, open a shell or resume one. Press Ctrl+] in the attached terminal to detach without ending it.
+- **Dashboard** shows local status. For remote status choose Connect, a device and Dashboard.
+
 ## Try it locally
 
 From the repository root, use stable Rust to install Relay on each machine. Run the same build on both ends.
@@ -36,20 +61,35 @@ The receiver uses its startup directory for relative paths. Use absolute target 
 
 ## Connect another machine
 
-1. Enable OpenSSH on the target. Make sure the native `relay` binary is available in the SSH user's **noninteractive** PATH. Run `relay serve` as that user in a separate target terminal.
-2. Set up key authentication and verify the host fingerprint independently. Confirm `ssh office-ssh relay --version` works using your SSH alias. Relay requires a known host key and noninteractive authentication. An existing VPN, routed IP or SSH jump host can provide reachability across Wi-Fi networks.
-3. On the controller, register the SSH alias and try a request.
+1. On the target open `relay`, select **Serve** and choose an approval mode as the SSH user. Make Relay available in that user's noninteractive PATH or use the Windows installer option below.
+2. Verify the host fingerprint independently before accepting it in OpenSSH. Test `ssh office-ssh` using your SSH alias and exit. Across networks, use an existing VPN, routed address or SSH jump host.
+3. Register the alias on the controller. For key-based access with an SSH agent, skip the login command.
 
 ```sh
 relay add office --ssh office-ssh
-relay devices
+relay login office
 relay connect office
 relay exec office -- whoami
-relay exec office --json --timeout 30 -- python --version
-relay exec office --shell 'echo hello'
+relay logout office
 ```
 
-The examples below use `office` as the device name. Both `connect` and `doctor` probe the receiver. Each CLI invocation opens its own connection. Use `relay remove office` to forget the local alias. Revoke SSH credentials on the target to remove access.
+### Sign in once from macOS or Linux
+
+`relay login` lets OpenSSH prompt for credentials and share the authenticated connection across Relay CLI and MCP processes using the same state directory. Relay does not save your password. Sign in again after a disconnect or one hour without an active SSH channel. For unattended access after restart, use an SSH key and agent. Windows controllers require noninteractive SSH authentication.
+
+For a Windows target with the per-user installer and cmd.exe as the SSH shell, use the following commands after registering `windows-pc`. This mode uses the executable under `%LOCALAPPDATA%\Programs\Relay` even if SSH cannot find `relay` on PATH.
+
+```sh
+relay login windows-pc --windows
+relay exec windows-pc -- hostname.exe
+relay exec windows-pc -- whoami.exe
+```
+
+The Windows option lasts for this connection. Repeat the same login command after it expires. Sign out before changing SSH destinations or bridge modes. `relay logout windows-pc` closes the shared connection including active channels. It leaves the receiver and its managed shells running. `relay remove windows-pc` also forgets the local profile. Revoke SSH credentials on the target to remove access.
+
+Receiver approval is separate from sign-in. On a trusted machine, start `relay serve --auto` to skip individual approvals for all clients until Ctrl+C. Stop active work before restarting the receiver.
+
+The examples below use `office` as the device name. Both `connect` and `doctor` probe the receiver.
 
 ## Files and scripts
 
@@ -205,7 +245,7 @@ Relay registers a LaunchAgent on macOS, a systemd user service on Linux, or a sc
 
 ## Release packages and tests
 
-GitHub Actions produces a standalone binary, a platform-specific npm tarball, and SHA256SUMS for each passing native runner. Download the artifact for your OS and CPU. Verify the checksum before installing. On Unix, restore executable permissions with `chmod +x relay` if needed. Install the tarball with `npm install -g ./FILE.tgz`. These private builds are unsigned and unpublished. The npm launcher requires Node 18 or newer. The native CLI has no Node dependency.
+GitHub Actions produces a standalone binary, a platform-specific npm tarball, and SHA256SUMS for each passing native runner. Download the artifact for your OS and CPU. Verify the checksum before installing. On Unix, restore executable permissions with `chmod +x relay` if needed. Install the tarball with `npm install -g --foreground-scripts ./FILE.tgz`. These private builds are unsigned and unpublished. The npm launcher requires Node 18 or newer. The native CLI has no Node dependency.
 
 ```sh
 cargo fmt --check
