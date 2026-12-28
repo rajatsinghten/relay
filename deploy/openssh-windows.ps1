@@ -1,34 +1,26 @@
-# The caller passes a fixed role before elevating this embedded script.
+# Relay passes a fixed role and a base64-encoded local MSI path.
 $ErrorActionPreference = 'Stop'
 try {
-    $client = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
-    function Install-Component([string]$name) {
-        $cap = Get-WindowsCapability -Online -Name $name
-        if (!$cap) { throw "Windows cannot find $name in Optional Features." }
-        if ($cap.State -ne 'Installed') {
-            $result = Add-WindowsCapability -Online -Name $name
-            if ($result.RestartNeeded) {
-                Write-Host 'Restart Windows, then open Relay again.'
-                exit 42
-            }
-        }
+    $client = Get-Command ssh.exe -CommandType Application -ErrorAction SilentlyContinue
+    $service = Get-Service sshd -ErrorAction SilentlyContinue
+    if (!$client -or ($server -and !$service)) {
+        if (!(Test-Path -LiteralPath $msi -PathType Leaf)) { exit 43 }
+        # Keep the package locked against modification throughout validation and installation.
+        $file = [IO.File]::Open($msi, 'Open', 'Read', 'Read')
+        try {
+            if ((Get-FileHash -InputStream $file -Algorithm SHA256).Hash -ne '788d8643464a01eb63640a2fd746f9ed23d106b5a901a35f88dc8cd40e446ac9') { exit 44 }
+            $features = if ($server) { 'Client,Server' } else { 'Client' }
+            $argsList = '/i "' + $msi + '" ADDLOCAL=' + $features + ' /qn /norestart'
+            $p = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $argsList -PassThru -Wait
+            if ($p.ExitCode -in 1641,3010) { exit 42 }
+            if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+        } finally { $file.Dispose() }
     }
-    if (!(Test-Path -LiteralPath $client)) {
-        Install-Component 'OpenSSH.Client~~~~0.0.1.0'
-    }
-    if (!(Test-Path -LiteralPath $client)) { throw 'OpenSSH client missing after installation.' }
     if ($server) {
-        if (!(Get-Service sshd -ErrorAction SilentlyContinue)) {
-            Install-Component 'OpenSSH.Server~~~~0.0.1.0'
-        }
         $service = Get-Service sshd
         if ($service.StartType -eq 'Disabled') { Set-Service sshd -StartupType Manual }
         Start-Service sshd
         (Get-Service sshd).WaitForStatus('Running', [TimeSpan]::FromSeconds(20))
     }
     exit 0
-} catch {
-    Write-Host $_.Exception.Message
-    Read-Host 'Press Enter to return to Relay'
-    exit 1
-}
+} catch { exit 45 }

@@ -16,7 +16,7 @@ Relay lets you run commands, edit files, and share live terminals across compute
 
 ## Install Relay and OpenSSH
 
-Extract the native package for your machine. Close any running copy before upgrading. An upgrade saves a backup if the installed binary differs.
+Extract the entire native package for your machine. Keep the Windows MSI beside the installer. OpenSSH is a separate system installation and remains installed if you remove Relay. Close any running copy before upgrading. An upgrade saves a backup if the installed binary differs.
 
 - **Windows** — double-click `install.cmd` as your regular user. Relay installs under `%LOCALAPPDATA%\Programs\Relay` and updates your user PATH. Open a fresh terminal afterward.
 - **macOS and Linux** — run `sh install.sh` from the extracted folder. The installer uses `~/.local/bin`. If this directory is outside your PATH, the installer prints the line to add to your shell profile.
@@ -25,7 +25,7 @@ Choose **Connect** on the controlling machine to check or install the SSH client
 
 | System | What happens when SSH is missing or stopped |
 | --- | --- |
-| Windows | Windows requests elevation for Optional Features and starts sshd. Windows may create a firewall rule or require a restart. |
+| Windows | The x64 package includes the [Microsoft OpenSSH 10.4 preview MSI](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview). Relay checks its SHA-256 before offline installation. Approve the administrator prompt and watch progress in the original terminal. Windows may require a restart. |
 | macOS | Relay uses built-in OpenSSH and requests admin access to enable Remote Login. If macOS blocks this, use System Settings → General → Sharing → Remote Login and choose allowed users. |
 | Linux | Relay uses apt, dnf, pacman or zypper. Automatic server startup requires systemd. On other distributions install OpenSSH with your system package manager. |
 

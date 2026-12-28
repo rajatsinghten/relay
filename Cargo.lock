@@ -1071,7 +1071,7 @@ dependencies = [
 
 [[package]]
 name = "relay-terminal"
-version = "1.0.0-preview.2"
+version = "1.0.0-preview.3"
 dependencies = [
  "anyhow",
  "base64",

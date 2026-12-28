@@ -102,7 +102,7 @@ pub fn ssh(device: &str, host: &str) -> Result<(Command, &'static str)> {
 }
 pub fn ssh_base(device: &str, host: &str, batch: bool) -> Result<Command> {
     transport::validate(host)?;
-    let mut cmd = Command::new("ssh");
+    let mut cmd = Command::new(setup::ssh_program());
     cmd.args([
         "-T",
         if batch {
@@ -117,7 +117,9 @@ pub fn ssh_base(device: &str, host: &str, batch: bool) -> Result<Command> {
     if let Some((expected, jump)) = routes()?.get(device) {
         ensure!(expected == host, "Stale fallback configuration");
         transport::validate(jump)?;
-        let out = Command::new("ssh").args(["-G", "--", host]).output()?;
+        let out = Command::new(setup::ssh_program())
+            .args(["-G", "--", host])
+            .output()?;
         ensure!(out.status.success(), "Cannot resolve SSH profile");
         let config = String::from_utf8(out.stdout)?;
         let field = |name: &str| config.lines().find_map(|line| line.strip_prefix(name));
@@ -240,8 +242,7 @@ pub fn dashboard(device: &str) -> Result<Value> {
     use crossterm::{
         cursor,
         event::{self, Event, KeyCode},
-        execute,
-        terminal::{self, Clear, ClearType},
+        execute, terminal,
     };
     use std::io::IsTerminal;
     ensure!(
@@ -285,21 +286,28 @@ pub fn dashboard(device: &str) -> Result<Value> {
         let (cols, rows) = terminal::size()?;
         let height = rows.saturating_sub(4) as usize;
         offset = offset.min(body.lines().count().saturating_sub(height));
-        execute!(io::stdout(), cursor::MoveTo(0, 0), Clear(ClearType::All))?;
-        print!(
-            "\x1b[1;36mRELAY   {device:?}   /   {}\x1b[0m\r\nTab switch   ↑↓ scroll   d details   r refresh   q quit\r\n\r\n",
-            labels[tab]
+        let fit = |line: &str| {
+            line.chars()
+                .filter(|c| !c.is_control())
+                .take(cols.saturating_sub(1) as usize)
+                .collect::<String>()
+        };
+        let mut frame = format!(
+            "\x1b[H\x1b[1;36m{}\x1b[0m\x1b[K\r\n{}\x1b[K\r\n\x1b[K",
+            fit(&format!("RELAY   /   {device}   /   {}", labels[tab])),
+            fit("Tab switch   ↑↓ scroll   d details   r refresh   q quit")
         );
         for line in body.lines().skip(offset).take(height) {
-            print!(
-                "{}\r\n",
-                line.chars()
-                    .filter(|c| !c.is_control())
-                    .take(cols.saturating_sub(1) as usize)
-                    .collect::<String>()
-            )
+            frame.push_str("\r\n");
+            frame.push_str(&fit(line));
+            frame.push_str("\x1b[K");
         }
-        io::stdout().flush()?;
+        frame.push_str("\x1b[J");
+        {
+            let mut out = io::stdout().lock();
+            out.write_all(frame.as_bytes())?;
+            out.flush()?;
+        }
         if let Event::Key(k) = event::read()? {
             if k.kind == event::KeyEventKind::Release {
                 continue;

@@ -2,7 +2,7 @@ use super::*;
 use crossterm::{
     cursor,
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
-    execute,
+    execute, queue,
     style::{Print, Stylize},
     terminal::{self as term, Clear, ClearType},
 };
@@ -13,6 +13,7 @@ fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usize>> {
     let _restore = extensions::Restore;
     execute!(out, term::EnterAlternateScreen, cursor::Hide)?;
     let mut selected = 0;
+    let mut previous = None;
     loop {
         let (width, height) = term::size()?;
         let cols = width.saturating_sub(5) as usize;
@@ -24,34 +25,50 @@ fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usize>> {
                 .take(cols)
                 .collect::<String>()
         };
-        execute!(
-            out,
-            Clear(ClearType::All),
-            cursor::MoveTo(2, 1),
-            Print(fit("RELAY   /   One agent. Every machine.").cyan().bold()),
-            cursor::MoveTo(2, 3),
-            Print(fit(title).bold())
-        )?;
+        let frame = (width, height, offset);
+        let repaint = previous.is_none_or(|(last, _)| last != frame);
+        if repaint {
+            queue!(
+                out,
+                Clear(ClearType::All),
+                cursor::MoveTo(2, 1),
+                Print(fit("RELAY   /   One agent. Every machine.").cyan().bold()),
+                cursor::MoveTo(2, 3),
+                Print(fit(title).bold())
+            )?;
+        }
         for (i, (name, hint)) in entries.iter().enumerate().skip(offset).take(rows) {
+            if !repaint && i != selected && previous.is_none_or(|(_, old)| old != i) {
+                continue;
+            }
             let row = 5 + 2 * (i - offset) as u16;
             let label = fit(&format!("{} {name}", if selected == i { "›" } else { " " }));
-            execute!(
+            queue!(
                 out,
                 cursor::MoveTo(2, row),
                 Print(if selected == i {
                     label.black().on_cyan().bold()
                 } else {
                     label.stylize()
-                }),
-                cursor::MoveTo(4, row + 1),
-                Print(fit(hint).dark_grey())
+                })
+            )?;
+            if repaint {
+                queue!(
+                    out,
+                    cursor::MoveTo(4, row + 1),
+                    Print(fit(hint).dark_grey())
+                )?;
+            }
+        }
+        if repaint {
+            queue!(
+                out,
+                cursor::MoveTo(2, height.saturating_sub(1)),
+                Print(fit("↑ ↓  Move    Enter  Select    Esc / q  Back").cyan())
             )?;
         }
-        execute!(
-            out,
-            cursor::MoveTo(2, height.saturating_sub(1)),
-            Print(fit("↑ ↓  Move    Enter  Select    Esc / q  Back").cyan())
-        )?;
+        previous = Some((frame, selected));
+        out.flush()?;
         let Event::Key(key) = event::read()? else {
             continue;
         };

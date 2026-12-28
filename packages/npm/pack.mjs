@@ -1,7 +1,7 @@
 // Build an offline, single-platform package. Nothing is published.
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const cross = {
@@ -23,6 +23,21 @@ for (const [from, to] of [[source, binary], ["packages/npm/relay.cjs", "relay.cj
   if (!to.endsWith(".md")) chmodSync(join(stage, to), 0o755);
 }
 copyFileSync(source, join(output, binary));
+const extras = [];
+if (platform === "win32") {
+  if (arch !== "x64") throw Error("Bundled OpenSSH requires Windows x64");
+  const name = "OpenSSH-Win64-v10.4.0.0.msi";
+  const path = join("target", name);
+  const hash = "788d8643464a01eb63640a2fd746f9ed23d106b5a901a35f88dc8cd40e446ac9";
+  if (!existsSync(path)) {
+    execFileSync("curl", ["-fsSL", "--retry", "3", "--remove-on-error", "-o", path,
+      "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.4.0.0p1-Preview/" + name]);
+  }
+  if (createHash("sha256").update(readFileSync(path)).digest("hex") !== hash)
+    throw Error("Unexpected OpenSSH checksum. Remove " + path + " and retry.");
+  extras.push(name);
+  for (const dir of [stage, output]) copyFileSync(path, join(dir, name));
+}
 const installer = platform === "win32" ? "install.cmd" : "install.sh";
 const digest = createHash("sha256").update(readFileSync(source)).digest("hex");
 const template = readFileSync(join("packages", installer), "utf8");
@@ -34,11 +49,11 @@ writeFileSync(join(stage, "package.json"), JSON.stringify({
   name: "@relaydev/cli", version,
   private: true, bin: {relay: "relay.cjs"}, os: [platform], cpu: [arch],
   scripts: {postinstall: "node setup.cjs"},
-  files: ["relay.cjs", "setup.cjs", binary, "SECURITY.md"], engines: {node: ">=18"}
+  files: ["relay.cjs", "setup.cjs", binary, "SECURITY.md", ...extras], engines: {node: ">=18"}
 }, null, 2));
 const pack = Object.values(JSON.parse(execSync("npm pack --json --ignore-scripts", { cwd: stage, encoding: "utf8" })))[0];
 copyFileSync(join(stage, pack.filename), join(output, pack.filename));
-writeFileSync(join(output, "SHA256SUMS"), [binary, installer, pack.filename, ...docs].map(file =>
+writeFileSync(join(output, "SHA256SUMS"), [binary, installer, pack.filename, ...extras, ...docs].map(file =>
   createHash("sha256").update(readFileSync(join(output, file))).digest("hex") + "  " + file + "\n"
 ).join(""));
 console.log(join(output, pack.filename));
