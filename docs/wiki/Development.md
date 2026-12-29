@@ -60,4 +60,12 @@ The opt-in SSH test requires a disposable POSIX receiver with Python 3 and a con
 python3 tests/remote.py target/debug/relay coding office
 ```
 
+## Operating limits
+
+- Use `--json` for automation. Foreground output is collected in temporary files and returned at completion with 64 KiB per stream. Large outputs can exhaust temporary disk space. Use pull for binary data. Terminal output is untrusted.
+- Foreground timeout defaults to 120 seconds and returns 124. Descendants may survive termination. Trusted receiver prompts have no deadline. Restricted approval requests expire after 60 seconds. Disconnected commands may finish without a retrievable result. Check effects before retrying.
+- Search pages contain up to 100 paths. Pass the returned cursor with `--cursor`. Grep is a literal UTF-8 search up to 4 MiB per file. Cat reads up to 128 KiB. Transfers use 64 KiB chunks and a 1 MiB manifest frame limit with at most 3,000 entries.
+- State lives under the platform config directory in `relay`, or a dedicated private directory set by RELAY_HOME. Use a short path for Unix sockets. The receiver and bridge need the same location. Audit metadata is appended to audit.jsonl without automatic rotation.
+- Protocol 2 requires matching builds on controller and target. See [SECURITY.md](https://github.com/rajatsinghten/relay/blob/main/SECURITY.md) for access controls and deployment requirements.
+
 [Back to the Relay wiki](Home.md)

@@ -67,4 +67,16 @@ The destination parent must exist. Use absolute destinations for local sync and 
 
 Review the dry run for secrets. Common VCS, dependency and cache directories, .env variants, several credentials files and private key extensions are skipped. This heuristic cannot identify arbitrary credentials. Symlinks and special files stop the operation. Use trusted source and destination trees without concurrent path manipulation. File metadata is not mirrored. Restricted devices require durable grants for multi-request workflows.
 
+## Restricted files and sandboxed computation
+
+On Linux, `relay gate` accepts requests from a dedicated SSH account. Follow the [deployment guide](https://github.com/rajatsinghten/relay/blob/main/SECURITY.md) to configure the forced command and file root. The owner uses `relay grant` to select the directory, access level, approval policy and duration. Use `relay grants` to inspect active grants and `relay approvals` to review pending requests.
+
+For a device named `limited` with a grant that includes `--wasm`, run a local WebAssembly module on the target with the following command.
+
+```sh
+relay sandbox limited ./module.wasm --value 42
+```
+
+The module must export `run(i32) -> i32` and have no imports. Relay limits execution to one million fuel units and 16 MiB of linear memory. Native shells and scripts require a trusted receiver.
+
 [Back to the Relay wiki](Home.md)
