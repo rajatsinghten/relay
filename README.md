@@ -16,4 +16,4 @@ Choose **Open shell** to work directly or **Connect to AI agent (MCP)** to use y
 
 **Keep the code private.** Anyone who pairs can run commands as the receiving user.
 
-[Relay wiki](https://github.com/rajatsinghten/relay/blob/main/docs/wiki/Home.md) · [Security](SECURITY.md)
+[Relay wiki](https://github.com/rajatsinghten/relay/wiki) · [Security](SECURITY.md)
