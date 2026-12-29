@@ -4,7 +4,17 @@
 
 Run commands on another computer from your terminal or coding agent.
 
-Building on a Mac and debugging a Windows build? Ask your agent to run the failing test on the Windows PC. Relay brings the output back to the same chat, so you keep your context.
+## Debug a Windows failure from your Mac
+
+You’re building a desktop app on your Mac. The export tests pass locally, but one fails on Windows. Your coding agent already helped you build the exporter. You can keep going in the same chat.
+
+> Run the export tests on my Windows PC and tell me why they fail.
+
+Your agent uses Relay to run `python -m pytest tests/test_export.py` in the project folder on the Windows PC. It gets the error output back and can explain what happened.
+
+> **Example reply** — One test failed. The exporter tried to save `report-14:30.csv`. Windows doesn’t allow a colon in a filename. Change the time format to `14-30` and I can rerun the test.
+
+You can ask for a fix and rerun the test without signing in to your agent on Windows or explaining the project again.
 
 ## Get started
 
