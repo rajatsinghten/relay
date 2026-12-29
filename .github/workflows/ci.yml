@@ -21,6 +21,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked
+      - run: python tests/pair.py target/debug/relay
+        timeout-minutes: 2
       - run: python tests/preview.py target/debug/relay
         timeout-minutes: 4
       - if: runner.os != 'Windows'

@@ -91,17 +91,41 @@ fn device() -> Result<Option<String>> {
     let devices = profiles()?;
     let mut rows: Vec<_> = devices
         .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .map(|(name, host)| {
+            (
+                name.as_str(),
+                if pair::paired(host) {
+                    "Paired · passwordless"
+                } else {
+                    host.as_str()
+                },
+            )
+        })
         .collect();
+    rows.sort_by_key(|r| !pair::paired(&devices[r.0]));
+    let n = rows
+        .iter()
+        .take_while(|r| pair::paired(&devices[r.0]))
+        .count();
+    rows.insert(
+        n,
+        ("Pair new PC", "Enter only the IP address and Relay code"),
+    );
     rows.push((
-        "Add device",
-        "Register an existing, verified SSH destination",
+        "Add device via SSH",
+        "Advanced · existing verified SSH destination",
     ));
     let Some(i) = choose("Connect  /  Devices", &rows)? else {
         return Ok(None);
     };
-    if i < devices.len() {
+    if i != n && i + 1 < rows.len() {
         return Ok(Some(rows[i].0.to_owned()));
+    }
+    if i == n {
+        return pair::ask(None).map(Some);
+    }
+    if !setup::ready(false) && !enable_ssh(false)? {
+        return Ok(None);
     }
     let ask = |label: &str| -> Result<String> {
         print!("{label}  ");
@@ -167,26 +191,74 @@ pub fn setup_menu() -> Result<Value> {
     Ok(Value::Null)
 }
 
+fn pause(message: &str) {
+    eprintln!("\n  {message}\n  Press Enter to return to the menu.");
+    let _ = io::stdin().read_line(&mut String::new());
+}
 pub fn run() -> Result<()> {
     #[cfg(windows)]
-    if !setup::offer_install()? {
+    if !transport::socket_ready() && !setup::offer_install()? {
         return Ok(());
     }
     loop {
+        let active = transport::socket_ready();
+        let status = if active {
+            pair::status()
+        } else {
+            String::new()
+        };
         match choose(
-            "What would you like to do?",
+            if active {
+                "Receiver running  /  What would you like to do?"
+            } else {
+                "What would you like to do?"
+            },
             &[
-                ("Serve", "Receive commands on this computer"),
-                ("Connect", "Sign in or open a remote terminal"),
+                (
+                    if active { "Receiver status" } else { "Serve" },
+                    if active {
+                        status.as_str()
+                    } else {
+                        "Show IP address and one-time Relay code"
+                    },
+                ),
+                ("Connect", "Use a saved device or pair by IP and code"),
                 ("Dashboard", "Browse devices, processes and terminals"),
                 (
                     "Set up SSH",
                     "Install or check remote access on this computer",
                 ),
+                ("Advanced receiver", "Local access or existing SSH"),
                 ("Quit", "Return to your shell"),
             ],
         )? {
             Some(0) => {
+                if transport::socket_ready() {
+                    pause(&format!(
+                        "{status}\n  Keep the original window open. For a new code press P then Enter there."
+                    ));
+                    continue;
+                }
+                if choose(
+                    "Full account access · LAN port 47821 · all Wi-Fi profiles",
+                    &[
+                        (
+                            "Start pairing",
+                            "Trust code holders to run commands without prompts until stopped",
+                        ),
+                        ("Cancel", "Keep this PC offline"),
+                    ],
+                )? == Some(0)
+                    && let Err(e) = pair::receive(false)
+                {
+                    pause(&format!("Could not start receiver. {e:#}"))
+                }
+            }
+            Some(4) => {
+                if transport::socket_ready() {
+                    pause("Relay is already running in the original window.");
+                    continue;
+                }
                 let auto = match choose(
                     "Serve  /  Full account access",
                     &[
@@ -230,28 +302,21 @@ pub fn run() -> Result<()> {
                 return Ok(());
             }
             Some(1) => {
-                if !setup::ready(false) {
-                    if choose(
-                        "SSH client unavailable",
-                        &[
-                            ("Install OpenSSH client", "May require administrator access"),
-                            ("Cancel", "Return to the main menu"),
-                        ],
-                    )? != Some(0)
-                    {
+                let d = match device() {
+                    Ok(Some(name)) => name,
+                    Ok(None) => continue,
+                    Err(e) => {
+                        pause(&format!("Could not connect. {e:#}"));
                         continue;
                     }
-                    if !enable_ssh(false)? {
-                        continue;
-                    }
-                }
-                let Some(d) = device()? else { continue };
+                };
+                let paired = profiles()?.get(&d).is_some_and(|h| pair::paired(h));
                 let mut actions = vec![
                     ("Open shell", "Start a terminal using existing SSH access"),
                     ("Resume shell", "Reattach to a running terminal"),
                     ("Dashboard", "Inspect this device"),
                 ];
-                if cfg!(unix) {
+                if cfg!(unix) && !paired {
                     actions.extend([
                         (
                             "Sign in once",
@@ -267,7 +332,11 @@ pub fn run() -> Result<()> {
                         ),
                     ]);
                 }
-                let mut title = format!("Connect  /  {d}");
+                let mut title = if paired {
+                    format!("Paired  /  {d}  ·  Passwordless")
+                } else {
+                    format!("Connect  /  {d}")
+                };
                 loop {
                     match choose(&title, &actions)? {
                         Some(0) => {

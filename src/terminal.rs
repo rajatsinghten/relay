@@ -149,7 +149,7 @@ enum EventFrame {
 }
 // A viewer uses one approved, backpressured connection for its entire lifetime.
 pub fn stream(
-    conn: &mut interprocess::local_socket::Stream,
+    conn: &mut (impl io::Read + Write),
     mut id: String,
     mut cursor: u64,
     interactive: bool,

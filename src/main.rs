@@ -21,6 +21,7 @@ mod jobs;
 mod login;
 mod mcp;
 mod menu;
+mod pair;
 mod sandbox;
 mod service;
 mod setup;
@@ -169,6 +170,15 @@ enum Cmd {
         name: String,
     },
     Devices,
+    /// Pair by IPv4 address. Enter the one-time code when prompted.
+    Pair {
+        address: String,
+    },
+    /// Allow full-account requests from paired devices until stopped.
+    Receive {
+        #[arg(long)]
+        loopback: bool,
+    },
     /// Authenticate once via OpenSSH for CLI and MCP (macOS/Linux).
     Login {
         device: String,
@@ -438,16 +448,24 @@ fn profile(name: String, ssh: Option<String>) -> Result<Value> {
             "Alias already registered"
         );
     } else {
-        #[cfg(unix)]
-        login::session(&name, None)?;
+        if let Some(host) = map.get(&name).filter(|h| pair::paired(h)) {
+            pair::forget(host)?;
+        } else {
+            #[cfg(unix)]
+            login::session(&name, None)?;
+        }
         map.remove(&name).context("Unknown alias")?;
     }
+    save_profiles(&map)?;
+    Ok(json!({"device":name,"updated":true}))
+}
+fn save_profiles(map: &BTreeMap<String, String>) -> Result<()> {
     let dir = home()?;
     let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
-    serde_json::to_writer(&tmp, &map)?;
+    serde_json::to_writer(&tmp, map)?;
     tmp.flush()?;
     tmp.persist(dir.join("devices.json"))?;
-    Ok(json!({"device":name,"updated":true}))
+    Ok(())
 }
 fn endpoint(s: &str) -> Result<(String, String)> {
     let (d, p) = s.split_once(':').context("Expected DEVICE:PATH")?;
@@ -535,6 +553,10 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
         Serve { auto } => return transport::serve(auto),
         Bridge { stdio: true } => return transport::bridge(),
         Bridge { .. } => bail!("Expected --stdio"),
+        Pair { address } => {
+            return Ok(json!({"device":pair::ask(Some(address))?,"connected":true}));
+        }
+        Receive { loopback } => return pair::receive(loopback),
         Devices => return Ok(json!({"local":true,"profiles":profiles()?})),
         Add { name, ssh } => return profile(name, Some(ssh)),
         Remove { name } => return profile(name, None),

@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
     for serve in (False, True):
         view = spawn(stack, stdin=slave, stdout=slave, stderr=slave)
         read_until(master, b"What would you like")
-        os.write(master, b"\r")
+        os.write(master, b"jjjj\r")
         read_until(master, b"Auto until stopped")
         os.write(master, b"\x1b[B\r")
         read_until(master, b"Start auto mode")
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
         read_until(master, b"What would you like")
         os.write(master, b"j\r")
         read_until(master, b"Add device")
-        os.write(master, b"\r")
+        os.write(master, b"j\r")
         read_until(master, b"Resume shell")
         if resume:
             os.write(master, b"j\r")

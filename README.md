@@ -1,6 +1,6 @@
 # Relay
 
-Relay lets you run commands, edit files, and share live terminals across computers from one CLI or coding agent. It uses your existing SSH configuration for remote machines and local IPC for terminals on the same computer. Direct connections require no Relay account or hosted service.
+Relay lets you run commands, edit files, and share live terminals across computers from one CLI or coding agent. Use IP and code pairing on a trusted local network, an existing SSH destination, or local IPC on the same computer. Direct connections require no Relay account or hosted service.
 
 **Choose the access level before connecting.** The quick start uses the receiver’s full user account. For read-only or folder access, use the [restricted Linux receiver](SECURITY.md) with a dedicated SSH identity. An MCP profile controls which tools an agent sees. It cannot limit the operating system permissions of a shell.
 
@@ -14,14 +14,28 @@ Relay lets you run commands, edit files, and share live terminals across compute
 | Terminal takeover and dashboard UI tests | macOS and Linux |
 | Direct SSH, catalog and optional jump fallback | Tested from macOS to Linux |
 
-## Install Relay and OpenSSH
+## Pair two computers
+
+Use preview.5 on both computers. You need a reachable private IPv4 address. No SSH account, Windows password or cloud service is needed for pairing.
+
+1. On the receiving PC run **relay → Serve → Start pairing**. Confirm Windows network permission if prompted. Leave the window open. It shows an IP address and a 10-digit one-time code.
+2. On the controller run **relay → Connect → Pair new PC**. Enter the address and code. Relay checks connectivity with a remote inspection, saves a device such as `pc-192-168-1-8` and offers **Open shell**. Use that name for CLI and MCP profiles. Previous SSH profiles remain separate.
+3. Next time start **Serve** on the receiver and select the saved device under **Connect**. Reopening the app while serving shows receiver status. In the original receiver type **P** then Enter for another code, **R** then Enter to revoke all pairings and stop, or **Ctrl+C** to stop while keeping pairings.
+
+**A code grants full account access.** Share it privately with a trusted controller only. It expires after five minutes, one use or five attempts. Paired devices can run commands, change files and forward ports without prompts whenever pairing mode is running. The same account’s local Relay endpoint also auto-approves. This preview uses SPAKE2 and Noise and has not been independently audited. Use the restricted Linux setup for limited access.
+
+Windows requests permission to allow the running executable on TCP 47821 from the local subnet on all network profiles, including Public Wi-Fi. The rule persists after exit. The listener stops with Relay. Check guest isolation, VPN routing and firewall policy if the controller cannot connect. The receiver displays its local address. Only the controller can verify end-to-end connectivity. Pair again if the IP changes. Use the SSH workflow for other networks with existing routing.
+
+Optional CLI equivalents are `relay receive` on the receiver and `relay pair 192.168.1.8` on the controller. Enter the code at the prompt. Use `relay remove pc-192-168-1-8` to forget the local credential. Revoke trust separately on the receiver.
+
+## Install Relay and optional OpenSSH
 
 Close running Relay sessions before upgrading. OpenSSH remains a separate system component after you remove Relay.
 
-- **Windows x64** — download just `relay.exe` and double-click it as your regular user. Choose **Install for me** to copy it to `%LOCALAPPDATA%\Programs\Relay` and update your user PATH, or **Run portable** to skip that copy. For remote access choose **Serve** and then **Remote access** if prompted. Use **Install for me** for the Mac controller’s Windows sign-in option. Open a new terminal after installation.
+- **Windows x64** — download just `relay.exe` and double-click it as your regular user. Choose **Install for me** to copy it to `%LOCALAPPDATA%\Programs\Relay` and update your user PATH, or **Run portable** to skip that copy. Use **Serve** to pair directly. OpenSSH is optional. Open a new terminal after installation.
 - **macOS and Linux** — run `sh install.sh` from the extracted folder. The installer uses `~/.local/bin`. If this directory is outside your PATH, the installer prints the line to add to your shell profile.
 
-Choose **Connect** on the controlling machine to check or install the SSH client. Choose **Serve and connect** on the receiving machine and confirm **Enable SSH** to allow remote sign-in. **Skip** leaves SSH unchanged. Return to this screen anytime with **relay → Set up SSH**. Noninteractive installs defer setup. For npm, use a foreground install to see the setup screen during installation.
+Only for the optional SSH workflow, open **Set up SSH** and choose **Connect** on the controlling machine to check or install the SSH client. Choose **Serve and connect** on the receiving machine and confirm **Enable SSH** to allow remote sign-in. **Skip** leaves SSH unchanged. Return to this screen anytime with **relay → Set up SSH**. Noninteractive installs defer setup. For npm, use a foreground install to see the setup screen during installation.
 
 | System | What happens when SSH is missing or stopped |
 | --- | --- |
@@ -39,8 +53,8 @@ If setup fails, the window stays open. Press **R** to retry, **L** to read the l
 
 Run `relay` in a terminal. Use ↑ and ↓ to move, Enter to select and Esc to go back.
 
-- **Serve → Auto until stopped → Start auto mode** skips individual approvals until Ctrl+C. Manual review is the default. Auto mode requires confirmation and grants **every client reaching this receiver full access as your user**.
-- **Connect** lets you add a verified SSH destination, sign in on a Mac or Linux controller, open a shell or resume one. Press Ctrl+] in the attached terminal to detach without ending it.
+- **Advanced receiver → Auto until stopped → Start auto mode** skips individual approvals until Ctrl+C. Manual review is the default. Auto mode requires confirmation and grants **every client reaching this receiver full access as your user**.
+- **Connect** lets you pair by IP and code, add a verified SSH destination, sign in on a Mac or Linux controller, open a shell or resume one. Press Ctrl+] in the attached terminal to detach without ending it.
 - **Dashboard** shows local status. For remote status choose Connect, a device and Dashboard.
 
 ## Try it locally
@@ -65,7 +79,7 @@ The receiver uses its startup directory for relative paths. Use absolute target 
 
 ## Connect another machine
 
-1. On the target open `relay`, select **Serve** and choose an approval mode as the SSH user. Make Relay available in that user's noninteractive PATH or use the Windows installer option below.
+1. On the target open `relay`, select **Advanced receiver** and choose an approval mode as the SSH user. Make Relay available in that user's noninteractive PATH or use the Windows installer option below.
 2. Verify the host fingerprint independently before accepting it in OpenSSH. Test `ssh office-ssh` using your SSH alias and exit. Across networks, use an existing VPN, routed address or SSH jump host.
 3. Register the alias on the controller. For key-based access with an SSH agent, skip the login command.
 

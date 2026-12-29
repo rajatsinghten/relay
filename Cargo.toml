@@ -1,6 +1,6 @@
 [package]
 name = "relay-terminal"
-version = "1.0.0-preview.4"
+version = "1.0.0-preview.5"
 edition = "2024"
 publish = false
 
@@ -34,5 +34,8 @@ crossterm = "0.29"
 ctrlc = "3"
 toml = "0.9"
 rusqlite = {version="0.38",features=["bundled"]}
+snow = "0.10"
+spake2 = "0.4"
+local-ip-address = "0.6"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

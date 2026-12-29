@@ -241,8 +241,24 @@ pub fn offer_install() -> Result<bool> {
     let source = std::env::current_exe()?;
     let dest = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("No LOCALAPPDATA")?)
         .join(r"Programs\Relay\relay.exe");
-    if dest.canonicalize().is_ok_and(|p| p == source) {
+    let origin = source.canonicalize()?;
+    if dest
+        .canonicalize()
+        .is_ok_and(|p| p.as_os_str().eq_ignore_ascii_case(origin.as_os_str()))
+    {
         return Ok(true);
+    }
+    let launch = || -> Result<bool> {
+        let status = Command::new(&dest)
+            .status()
+            .context("Open installed Relay")?;
+        ensure!(status.success(), "Installed Relay stopped ({status})");
+        Ok(false)
+    };
+    if dest.is_file()
+        && fs::read(&dest).is_ok_and(|bytes| fs::read(&source).is_ok_and(|v| v == bytes))
+    {
+        return launch();
     }
     match menu::choose(
         "Welcome to Relay",
@@ -259,7 +275,7 @@ pub fn offer_install() -> Result<bool> {
         ],
     )? {
         Some(0) => {
-            install_log::attempt("Relay installation", || {
+            let installed = install_log::attempt("Relay installation", || {
                 install_log::record("Copying executable to user Programs folder and checking PATH");
                 let output = powershell()
                     .env("RELAY_INSTALL_SOURCE", &source)
@@ -281,9 +297,44 @@ pub fn offer_install() -> Result<bool> {
                 );
                 Ok(())
             })?;
-            Ok(true)
+            if installed { launch() } else { Ok(true) }
         }
         Some(1) => Ok(true),
         _ => Ok(false),
     }
+}
+
+#[cfg(windows)]
+pub fn network_access() -> Result<bool> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_str().context("Invalid Relay path")?;
+    let exe = exe.strip_prefix(r"\\?\").unwrap_or(exe);
+    let location = STANDARD.encode(exe);
+    let script = format!(
+        "$exe=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{location}'))\n{}",
+        include_str!("../deploy/pair-firewall.ps1")
+    );
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    install_log::attempt("Local network access", || {
+        let check=powershell().env("RELAY_NETWORK_EXE",exe).arg(r"
+        $rule=Get-NetFirewallRule -Name Relay-Pair-47821 -ErrorAction SilentlyContinue
+        if ($rule -and $rule.Enabled -eq 'True' -and $rule.Action -eq 'Allow' -and ($rule | Get-NetFirewallApplicationFilter).Program -eq $env:RELAY_NETWORK_EXE) { exit 0 }
+        exit 1").status()?;
+        if check.success() {
+            return Ok(());
+        }
+        eprintln!("  Allowing local subnet connections on TCP 47821. Approve the Windows prompt.");
+        let status=powershell().arg(format!("$ErrorActionPreference='Stop'; try {{ $p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {encoded}'; exit $p.ExitCode }} catch {{ exit 50 }}")).status()?;
+        ensure!(
+            status.success(),
+            "Could not enable local network access ({status}). Check administrator permission or firewall policy."
+        );
+        Ok(())
+    })
 }

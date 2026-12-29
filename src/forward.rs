@@ -33,6 +33,9 @@ fn tunnel(client: Arc<TcpStream>, host: Option<(String, String)>, port: u16) -> 
     let mut output = client.as_ref();
     let peer = client.clone();
     if let Some((device, host)) = host {
+        if pair::paired(&host) {
+            return pair::tunnel(pair::connect(&host, port)?, client);
+        }
         let mut child = extensions::ssh(&device, &host)?
             .0
             .args(["-W", &format!("127.0.0.1:{port}"), "--", &host])
@@ -70,7 +73,9 @@ pub fn open(d: &str, port: u16, local: u16) -> Result<Forward> {
         None
     } else {
         let host = profiles()?.remove(d).context("Unknown device")?;
-        transport::validate(&host)?;
+        if !pair::paired(&host) {
+            transport::validate(&host)?;
+        }
         Some((d.to_owned(), host))
     };
     transport::call(d, Op::Forward { port }, 120, None, None)?;

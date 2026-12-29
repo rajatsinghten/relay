@@ -1,6 +1,6 @@
 # Test the standalone Windows package without modifying system services.
 $ErrorActionPreference = 'Stop'
-foreach ($path in 'deploy/install-user.ps1','deploy/openssh-windows.ps1') {
+foreach ($path in 'deploy/pair-firewall.ps1','deploy/install-user.ps1','deploy/openssh-windows.ps1') {
     $tokens = $null
     $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path).Path, [ref]$tokens, [ref]$errors)

@@ -25,7 +25,7 @@ case ":$PATH:" in
        echo 'export PATH="$HOME/.local/bin:$PATH"' ;;
 esac
 if [ -t 0 ] && [ -t 1 ]; then
-    "$dir/relay" setup
+    "$dir/relay"
 else
-    echo "Open Relay in a terminal and select Set up SSH."
+    echo "Run relay and select Connect or Serve."
 fi

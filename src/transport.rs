@@ -68,13 +68,24 @@ pub fn bridge() -> Result<Value> {
     Ok(Value::Null)
 }
 pub fn serve(auto: bool) -> Result<Value> {
+    serve_with(auto, None)
+}
+pub fn serve_with(auto: bool, network: Option<std::net::TcpListener>) -> Result<Value> {
     ensure!(
         auto || io::stdin().is_terminal(),
         "Interactive terminal required for approval"
     );
     let dir = home()?;
     let lock = fs::File::create(dir.join("serve.lock"))?;
-    lock.try_lock().context("Receiver already running")?;
+    if let Err(e) = lock.try_lock() {
+        if matches!(e, std::fs::TryLockError::WouldBlock) {
+            eprintln!(
+                "Relay is already running. Use the original receiver window to manage connections."
+            );
+            return Ok(Value::Null);
+        }
+        return Err(e.into());
+    }
     #[cfg(unix)]
     if let Ok(stale) = fs::read_to_string(dir.join("endpoint")) {
         use std::os::unix::fs::FileTypeExt;
@@ -102,25 +113,31 @@ pub fn serve(auto: bool) -> Result<Value> {
         .create_sync()?;
     fs::write(dir.join("endpoint"), id)?;
     eprintln!("Relay ready. Trusted full-account access. Auto approval: {auto}");
+    if let Some(network) = network {
+        pair::start(network)?;
+    } else {
+        let _ = fs::remove_file(dir.join("pair-address"));
+    }
     for conn in listener.incoming() {
-        let mut conn = conn?;
+        let conn = conn?;
         let audit = dir.join("audit.jsonl");
-        let handle = move || {
-            let mut label = "handshake";
-            let result = respond(&mut conn, auto, &mut label);
-            if let Err(ref e) = result {
-                let _ = send(&mut conn, &json!({"error":format!("{e:#}")}));
-            }
-            let event = json!({"time":chrono::Utc::now(),"operation":label,"success":result.is_ok(),"auto":auto});
-            if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(audit) {
-                let _ = writeln!(log, "{event}");
-            }
-        };
-        std::thread::spawn(handle);
+        std::thread::spawn(move || handle(conn, auto, &audit));
     }
     Ok(Value::Null)
 }
-fn respond(conn: &mut Stream, auto: bool, label: &mut &'static str) -> Result<()> {
+pub fn handle(mut conn: impl Read + Write, auto: bool, audit: &Path) {
+    let mut label = "handshake";
+    let result = respond(&mut conn, auto, &mut label);
+    if let Err(ref e) = result {
+        let _ = send(&mut conn, &json!({"error":format!("{e:#}")}));
+    }
+    let event =
+        json!({"time":chrono::Utc::now(),"operation":label,"success":result.is_ok(),"auto":auto});
+    if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(audit) {
+        let _ = writeln!(log, "{event}");
+    }
+}
+fn respond(conn: &mut (impl Read + Write), auto: bool, label: &mut &'static str) -> Result<()> {
     send(
         conn,
         &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect","jobs","pty","forward","wasm","sync","catalog"]}),
@@ -273,33 +290,39 @@ pub fn call(
     } else {
         let map = profiles()?;
         let host = map.get(device).context("Unknown device")?;
-        validate(host)?;
-        let (mut ssh, bridge) = extensions::ssh(device, host)?;
-        let mut child = ssh
-            .args(["-oClearAllForwardings=yes", "--", host, bridge])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("Start OpenSSH")?;
-        let response = exchange(
-            &mut child.stdout.take().unwrap(),
-            &mut child.stdin.take().unwrap(),
-            req,
-            input,
-            output,
-        );
-        if response.is_err() {
-            let _ = child.kill();
+        if pair::paired(host) {
+            let mut ch = pair::connect(host, 0)?;
+            let mut writer = ch.writer()?;
+            exchange(&mut ch, &mut writer, req, input, output)?
+        } else {
+            validate(host)?;
+            let (mut ssh, bridge) = extensions::ssh(device, host)?;
+            let mut child = ssh
+                .args(["-oClearAllForwardings=yes", "--", host, bridge])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .context("Start OpenSSH")?;
+            let response = exchange(
+                &mut child.stdout.take().unwrap(),
+                &mut child.stdin.take().unwrap(),
+                req,
+                input,
+                output,
+            );
+            if response.is_err() {
+                let _ = child.kill();
+            }
+            let status = child.wait()?;
+            let result = response.context(
+                "SSH exchange failed. Check route, verified host key, credentials and receiver",
+            )?;
+            ensure!(
+                status.success(),
+                "SSH closed abnormally. Check outcome before retrying"
+            );
+            result
         }
-        let status = child.wait()?;
-        let result = response.context(
-            "SSH exchange failed. Check route, verified host key, credentials and receiver",
-        )?;
-        ensure!(
-            status.success(),
-            "SSH closed abnormally. Check outcome before retrying"
-        );
-        result
     };
     if !result.is_null() {
         result["device"] = json!(device);
