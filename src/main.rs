@@ -688,6 +688,11 @@ fn main() -> std::process::ExitCode {
             Ok(()) => 0.into(),
             Err(e) => {
                 eprintln!("relay: {e:#}");
+                #[cfg(windows)]
+                {
+                    eprintln!("Press Enter to close.");
+                    let _ = io::stdin().read_line(&mut String::new());
+                }
                 1.into()
             }
         };

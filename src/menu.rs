@@ -7,7 +7,7 @@ use crossterm::{
     terminal::{self as term, Clear, ClearType},
 };
 
-fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usize>> {
+pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usize>> {
     let mut out = io::stdout();
     term::enable_raw_mode()?;
     let _restore = extensions::Restore;
@@ -127,7 +127,7 @@ fn enable_ssh(server: bool) -> Result<bool> {
                 ("Cancel", "Leave system settings unchanged"),
                 (
                     "Enable SSH",
-                    "Allows remote sign-in. May open a firewall rule and persist after exit.",
+                    "Enables remote login. New servers allow private LAN access on port 22.",
                 ),
             ],
         )? != Some(1)
@@ -161,6 +161,10 @@ pub fn setup_menu() -> Result<Value> {
 }
 
 pub fn run() -> Result<()> {
+    #[cfg(windows)]
+    if !setup::offer_install()? {
+        return Ok(());
+    }
     loop {
         match choose(
             "What would you like to do?",

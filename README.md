@@ -16,16 +16,16 @@ Relay lets you run commands, edit files, and share live terminals across compute
 
 ## Install Relay and OpenSSH
 
-Extract the entire native package for your machine. Keep the Windows MSI beside the installer. OpenSSH is a separate system installation and remains installed if you remove Relay. Close any running copy before upgrading. An upgrade saves a backup if the installed binary differs.
+Close running Relay sessions before upgrading. OpenSSH remains a separate system component after you remove Relay.
 
-- **Windows** — double-click `install.cmd` as your regular user. Relay installs under `%LOCALAPPDATA%\Programs\Relay` and updates your user PATH. Open a fresh terminal afterward.
+- **Windows x64** — download just `relay.exe` and double-click it as your regular user. Choose **Install for me** to copy it to `%LOCALAPPDATA%\Programs\Relay` and update your user PATH, or **Run portable** to skip that copy. For remote access choose **Serve** and then **Remote access** if prompted. Use **Install for me** for the Mac controller’s Windows sign-in option. Open a new terminal after installation.
 - **macOS and Linux** — run `sh install.sh` from the extracted folder. The installer uses `~/.local/bin`. If this directory is outside your PATH, the installer prints the line to add to your shell profile.
 
 Choose **Connect** on the controlling machine to check or install the SSH client. Choose **Serve and connect** on the receiving machine and confirm **Enable SSH** to allow remote sign-in. **Skip** leaves SSH unchanged. Return to this screen anytime with **relay → Set up SSH**. Noninteractive installs defer setup. For npm, use a foreground install to see the setup screen during installation.
 
 | System | What happens when SSH is missing or stopped |
 | --- | --- |
-| Windows | The x64 package includes the [Microsoft OpenSSH 10.4 preview MSI](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview). Relay checks its SHA-256 before offline installation. Approve the administrator prompt and watch progress in the original terminal. Windows may require a restart. |
+| Windows | The EXE embeds the [Microsoft OpenSSH 10.4 preview ZIP](https://github.com/PowerShell/Win32-OpenSSH/releases/tag/10.4.0.0p1-Preview). Setup verifies the ZIP before extracting it under Program Files. New servers use a manual-start sshd service and allow incoming TCP 22 from the local subnet on private networks. Existing services and firewall rules are preserved. Portable mode still requires administrator approval for machine-wide SSH setup. |
 | macOS | Relay uses built-in OpenSSH and requests admin access to enable Remote Login. If macOS blocks this, use System Settings → General → Sharing → Remote Login and choose allowed users. |
 | Linux | Relay uses apt, dnf, pacman or zypper. Automatic server startup requires systemd. On other distributions install OpenSSH with your system package manager. |
 

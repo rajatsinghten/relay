@@ -50,12 +50,7 @@ jobs:
         timeout-minutes: 2
       - if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $errors = $null
-          $tokens = $null
-          $script = (Resolve-Path 'deploy/openssh-windows.ps1').Path
-          [void][System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
-          if ($errors) { throw $errors }
+        run: ./tests/standalone.ps1
       - uses: actions/upload-artifact@v6
         with:
           name: relay-${{ runner.os }}-${{ runner.arch }}

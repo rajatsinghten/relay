@@ -1,6 +1,6 @@
 [package]
 name = "relay-terminal"
-version = "1.0.0-preview.3"
+version = "1.0.0-preview.4"
 edition = "2024"
 publish = false
 

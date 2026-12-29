@@ -15,6 +15,7 @@ pub fn ssh_program() -> PathBuf {
     #[cfg(windows)]
     for (var, relative) in [
         ("SystemRoot", r"System32\OpenSSH\ssh.exe"),
+        ("ProgramFiles", r"Relay OpenSSH 10.4\ssh.exe"),
         ("ProgramFiles", r"OpenSSH\ssh.exe"),
     ] {
         if let Some(base) = std::env::var_os(var) {
@@ -68,11 +69,13 @@ fn quiet(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> bool {
 #[cfg(windows)]
 fn install(server: bool) -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let path = std::env::current_exe()?.with_file_name("OpenSSH-Win64-v10.4.0.0.msi");
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("OpenSSH-Win64.zip");
+    fs::write(&path, include_bytes!("../vendor/OpenSSH-Win64.zip"))?;
     let path = path.to_str().context("Invalid OpenSSH installer path")?;
     let location = STANDARD.encode(path.strip_prefix(r"\\?\").unwrap_or(path));
     let script = format!(
-        "$server = ${}\n$msi = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{location}'))\n{}",
+        "$server = ${}\n$archive = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{location}'))\n{}",
         server,
         include_str!("../deploy/openssh-windows.ps1")
     );
@@ -102,26 +105,26 @@ fn install(server: bool) -> Result<()> {
     };
     eprintln!();
     match status.code() {
-        Some(43) => bail!(
-            "Missing OpenSSH installer. Extract the entire Relay ZIP and run install.cmd again."
-        ),
-        Some(44) => bail!("OpenSSH checksum mismatch. Download a fresh Relay ZIP."),
+        Some(0) => (),
+        Some(43) => {
+            bail!("Cannot read the temporary OpenSSH archive. Check administrator access to TEMP.")
+        }
+        Some(44) => bail!("OpenSSH ZIP checksum mismatch. Download a fresh relay.exe."),
         Some(45) => {
-            bail!("Could not install or start OpenSSH. Check the Windows service and Event Viewer.")
+            bail!("Cannot extract OpenSSH into Program Files. Check free space and permissions.")
         }
-        Some(1618) => {
-            bail!("Another Windows installation is running. Wait for it to finish and retry.")
+        Some(46) => {
+            bail!("Existing Relay OpenSSH files differ from this build. No files were replaced.")
         }
-        _ => (),
+        Some(47) => bail!("Windows could not register the sshd service."),
+        Some(48) => {
+            bail!("Windows could not start sshd. Check port 22, sshd_config and Event Viewer.")
+        }
+        Some(49) => {
+            bail!("SSH started but Windows could not create the private LAN firewall rule.")
+        }
+        _ => bail!("Windows setup cancelled or failed ({status}). Retry from Set up SSH."),
     }
-    ensure!(
-        status.code() != Some(42),
-        "Restart Windows and open Relay again to finish OpenSSH setup"
-    );
-    ensure!(
-        status.success(),
-        "Windows OpenSSH setup was cancelled or failed ({status}). Retry from Set up SSH"
-    );
     Ok(())
 }
 #[cfg(target_os = "macos")]
@@ -186,4 +189,42 @@ pub fn configure(server: bool) -> Result<()> {
     );
     println!("OpenSSH is ready. Run relay to open the menu.");
     Ok(())
+}
+
+#[cfg(windows)]
+pub fn offer_install() -> Result<bool> {
+    let source = std::env::current_exe()?;
+    let dest = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("No LOCALAPPDATA")?)
+        .join(r"Programs\Relay\relay.exe");
+    if dest.canonicalize().is_ok_and(|p| p == source) {
+        return Ok(true);
+    }
+    match menu::choose(
+        "Welcome to Relay",
+        &[
+            (
+                "Install for me",
+                "Copy Relay to your user account and add it to PATH",
+            ),
+            (
+                "Run portable",
+                "Use this executable without installing Relay",
+            ),
+            ("Quit", "Leave this computer unchanged"),
+        ],
+    )? {
+        Some(0) => {
+            let status = powershell()
+                .env("RELAY_INSTALL_SOURCE", source)
+                .arg(include_str!("../deploy/install-user.ps1"))
+                .status()?;
+            ensure!(
+                status.success(),
+                "Installation failed. Close any running Relay receiver and retry."
+            );
+            Ok(true)
+        }
+        Some(1) => Ok(true),
+        _ => Ok(false),
+    }
 }
