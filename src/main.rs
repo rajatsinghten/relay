@@ -15,6 +15,8 @@ mod forward;
 #[cfg(target_os = "linux")]
 mod gate;
 mod grants;
+#[cfg(any(windows, test))]
+mod install_log;
 mod jobs;
 mod login;
 mod mcp;

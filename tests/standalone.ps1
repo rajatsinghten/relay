@@ -31,5 +31,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Extracted sshd failed' }
     powershell.exe -NoProfile -NonInteractive -File $script $exe
     if ($LASTEXITCODE -ne 44) { throw 'Corrupt ZIP not rejected' }
+    $log = Get-Content -Raw (Join-Path $base 'Relay OpenSSH Setup.log')
+    if (!$log.Contains('Setup finished with code 0') -or !$log.Contains('Failure 44')) { throw 'Missing diagnostic events' }
     $global:LASTEXITCODE = 0
 } finally { Remove-Item -LiteralPath $base -Force -Recurse }

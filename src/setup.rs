@@ -69,6 +69,7 @@ fn quiet(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> bool {
 #[cfg(windows)]
 fn install(server: bool) -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
+    install_log::record("Staging embedded Win64 OpenSSH ZIP");
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("OpenSSH-Win64.zip");
     fs::write(&path, include_bytes!("../vendor/OpenSSH-Win64.zip"))?;
@@ -89,12 +90,35 @@ fn install(server: bool) -> Result<()> {
         "  RELAY  /  Installing OpenSSH offline
   Approve the Windows administrator prompt. Please wait while setup completes."
     );
+    install_log::record("Requesting administrator approval");
+    let detail = PathBuf::from(std::env::var_os("ProgramFiles").unwrap_or_default())
+        .join("Relay OpenSSH Setup.log");
+    let mut offset = fs::metadata(&detail).map_or(0, |m| m.len() as usize);
     let mut child = powershell().arg(format!(
-        "$ErrorActionPreference='Stop'; $p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {encoded}'; exit $p.ExitCode"
+        "$ErrorActionPreference='Stop'; try {{ $p=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList '-NoProfile -NonInteractive -EncodedCommand {encoded}'; exit $p.ExitCode }} catch {{ exit 50 }}"
     )).spawn()?;
     let start = std::time::Instant::now();
     let status = loop {
-        if let Some(status) = child.try_wait()? {
+        let finished = child.try_wait()?;
+        if let Ok(bytes) = fs::read(&detail) {
+            if offset > bytes.len() {
+                offset = 0;
+            }
+            for line in bytes[offset..].split_inclusive(|b| *b == b'\n') {
+                if line.ends_with(b"\n") {
+                    let line_text = String::from_utf8_lossy(line);
+                    install_log::record(line_text.trim());
+                    if let Some((_, step)) = line_text.trim().split_once(' ') {
+                        eprintln!(
+                            "\r  {:<58}",
+                            step.chars().filter(|c| !c.is_control()).collect::<String>()
+                        );
+                    }
+                    offset += line.len();
+                }
+            }
+        }
+        if let Some(status) = finished {
             break status;
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -104,7 +128,14 @@ fn install(server: bool) -> Result<()> {
         );
     };
     eprintln!();
+    install_log::record(&format!(
+        "Administrator helper returned {status} after {}s",
+        start.elapsed().as_secs()
+    ));
     match status.code() {
+        Some(50) => bail!(
+            "Administrator approval was cancelled or unavailable. Retry to request access again."
+        ),
         Some(0) => (),
         Some(43) => {
             bail!("Cannot read the temporary OpenSSH archive. Check administrator access to TEMP.")
@@ -178,6 +209,8 @@ pub fn configure(server: bool) -> Result<()> {
         install(server)?;
     }
     #[cfg(windows)]
+    install_log::record("Verifying SSH client and requested service status");
+    #[cfg(windows)]
     ensure!(
         ready(server),
         "OpenSSH was not detected after setup. Reopen your terminal and select Set up SSH."
@@ -189,6 +222,18 @@ pub fn configure(server: bool) -> Result<()> {
     );
     println!("OpenSSH is ready. Run relay to open the menu.");
     Ok(())
+}
+
+#[cfg(windows)]
+pub fn interactive(server: bool) -> Result<bool> {
+    install_log::attempt(
+        if server {
+            "SSH server setup"
+        } else {
+            "SSH client setup"
+        },
+        || configure(server),
+    )
 }
 
 #[cfg(windows)]
@@ -214,14 +259,28 @@ pub fn offer_install() -> Result<bool> {
         ],
     )? {
         Some(0) => {
-            let status = powershell()
-                .env("RELAY_INSTALL_SOURCE", source)
-                .arg(include_str!("../deploy/install-user.ps1"))
-                .status()?;
-            ensure!(
-                status.success(),
-                "Installation failed. Close any running Relay receiver and retry."
-            );
+            install_log::attempt("Relay installation", || {
+                install_log::record("Copying executable to user Programs folder and checking PATH");
+                let output = powershell()
+                    .env("RELAY_INSTALL_SOURCE", &source)
+                    .arg(include_str!("../deploy/install-user.ps1"))
+                    .output()?;
+                if !output.status.success() {
+                    install_log::record(&format!(
+                        "User installer {} | {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr)
+                            .chars()
+                            .take(1400)
+                            .collect::<String>()
+                    ));
+                }
+                ensure!(
+                    output.status.success(),
+                    "Installation failed. Close any running Relay receiver and retry."
+                );
+                Ok(())
+            })?;
             Ok(true)
         }
         Some(1) => Ok(true),

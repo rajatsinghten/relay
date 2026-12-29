@@ -31,6 +31,10 @@ Choose **Connect** on the controlling machine to check or install the SSH client
 
 Enabling SSH can leave remote sign-in available after Relay exits. Review allowed users and firewall rules. Relay does not replace your SSH keys or configure router ports. Stopping the Relay receiver ends Relay access without disabling SSH.
 
+### Windows setup diagnostics
+
+If setup fails, the window stays open. Press **R** to retry, **L** to read the latest log entries, **Enter** to return to the menu or **Q** to quit. Returning after a failed user install continues in portable mode. Open `%LOCALAPPDATA%\Relay\logs\install.log` for timestamps, version, installation steps, failures and exit codes. The administrator helper also records setup steps in `%ProgramFiles%\Relay OpenSSH Setup.log`. Both logs rotate at approximately 1 MiB. Review paths and Windows error messages before sharing a log.
+
 ## Interactive menu
 
 Run `relay` in a terminal. Use ↑ and ↓ to move, Enter to select and Esc to go back.

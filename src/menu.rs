@@ -134,8 +134,15 @@ fn enable_ssh(server: bool) -> Result<bool> {
     {
         return Ok(false);
     }
-    setup::configure(server)?;
-    Ok(true)
+    #[cfg(windows)]
+    {
+        setup::interactive(server)
+    }
+    #[cfg(not(windows))]
+    {
+        setup::configure(server)?;
+        Ok(true)
+    }
 }
 
 pub fn setup_menu() -> Result<Value> {
@@ -234,7 +241,9 @@ pub fn run() -> Result<()> {
                     {
                         continue;
                     }
-                    setup::configure(false)?;
+                    if !enable_ssh(false)? {
+                        continue;
+                    }
                 }
                 let Some(d) = device()? else { continue };
                 let mut actions = vec![
