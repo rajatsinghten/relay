@@ -1,4 +1,4 @@
-<img src="assets/relay.png" width="88" height="88" alt="Relay fuse icon">
+<img src="assets/relay.png" width="88" height="88" alt="Relay fuse icon" style="display: block; margin: 0 auto;">
 
 # Relay
 
