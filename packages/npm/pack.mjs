@@ -35,14 +35,18 @@ if (platform === "win32") {
   writeFileSync(join(output, "install.sh"), template.replaceAll("BINARYHASH", digest), {mode: 0o755});
   extras.push("install.sh");
 }
-const docs = ["README.md", "SECURITY.md", "deploy/sshd_config.restricted", "deploy/check-sshd.sh"];
+for (const folder of [stage,output]) {
+  mkdirSync(join(folder,"assets"),{recursive:true});
+  copyFileSync("assets/relay.png",join(folder,"assets/relay.png"));
+}
+const docs = ["assets/relay.png", "README.md", "SECURITY.md", "deploy/sshd_config.restricted", "deploy/check-sshd.sh"];
 mkdirSync(join(output,"deploy"),{recursive:true});
 for (const doc of docs) copyFileSync(doc,join(output,doc));
 writeFileSync(join(stage, "package.json"), JSON.stringify({
   name: "@relaydev/cli", version,
   private: true, bin: {relay: "relay.cjs"}, os: [platform], cpu: [arch],
   scripts: {postinstall: "node setup.cjs"},
-  files: ["relay.cjs", "setup.cjs", binary, "SECURITY.md"], engines: {node: ">=18"}
+  files: ["assets/relay.png", "relay.cjs", "setup.cjs", binary, "SECURITY.md"], engines: {node: ">=18"}
 }, null, 2));
 const pack = Object.values(JSON.parse(execSync("npm pack --json --ignore-scripts", { cwd: stage, encoding: "utf8" })))[0];
 copyFileSync(join(stage, pack.filename), join(output, pack.filename));

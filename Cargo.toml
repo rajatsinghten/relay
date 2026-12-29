@@ -1,6 +1,6 @@
 [package]
 name = "relay-terminal"
-version = "1.0.0-preview.6"
+version = "1.0.0-preview.7"
 edition = "2024"
 publish = false
 
@@ -38,5 +38,9 @@ snow = "0.10"
 spake2 = "0.4"
 local-ip-address = "0.6"
 iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+toml_edit = "0.25"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[build-dependencies]
+embed-resource = "3"

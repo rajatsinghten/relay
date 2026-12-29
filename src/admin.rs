@@ -45,6 +45,11 @@ fn elevate(online: bool) -> Result<Value> {
         } else {
             "receive --admin"
         };
+        let args = if runtime::permitted() {
+            format!("{args} --allow-visible")
+        } else {
+            args.to_owned()
+        };
         let script = format!(
             r"
             $ErrorActionPreference='Stop'

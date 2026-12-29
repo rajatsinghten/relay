@@ -76,7 +76,8 @@ pub fn serve_with(auto: bool, network: Option<pair::Listener>) -> Result<Value> 
         "Interactive terminal required for approval"
     );
     let dir = home()?;
-    let lock = fs::File::create(dir.join("serve.lock"))?;
+    let lock = fs::File::create(dir.join("serve.lock"))
+        .with_context(|| format!("Cannot open receiver lock in {}", dir.display()))?;
     if let Err(e) = lock.try_lock() {
         if matches!(e, std::fs::TryLockError::WouldBlock) {
             eprintln!(
@@ -148,6 +149,7 @@ fn respond(conn: &mut (impl Read + Write), auto: bool, label: &mut &'static str)
     *label = match request.action {
         Op::Exec { .. } => "exec",
         Op::Run { .. } => "script",
+        Op::Visible { .. } | Op::VisibleCommand { .. } => "visible",
         Op::Inspect { .. } => "inspect",
         Op::Pull { .. } => "pull",
         Op::Push { .. } => "push",
@@ -175,6 +177,8 @@ fn respond(conn: &mut (impl Read + Write), auto: bool, label: &mut &'static str)
                 action: jobs::Action::Create { name, .. },
             } => eprintln!("Opening terminal {name:?}"),
             Op::Forward { port } => eprintln!("Forwarding loopback port {port}"),
+            Op::VisibleCommand { argv, .. } => eprintln!("Visible command {:?}", argv.first()),
+            Op::Visible { runtime, .. } => eprintln!("Launch visible {runtime:?} script"),
             Op::Run { runtime, .. } => eprintln!("Running {runtime:?} script"),
             Op::Exec { .. } => eprintln!("Executing shell command"),
             _ => {}
@@ -291,9 +295,14 @@ pub fn call(
         let map = profiles()?;
         let host = map.get(device).context("Unknown device")?;
         if pair::paired(host) {
-            let mut ch = pair::connect(host, 0)?;
+            let mut ch = pair::connect(host, 0).with_context(|| inventory::hint(device))?;
             let mut writer = ch.writer()?;
-            exchange(&mut ch, &mut writer, req, input, output)?
+            let inspecting = matches!(req.action, Op::Inspect { .. });
+            let value = exchange(&mut ch, &mut writer, req, input, output)?;
+            if let Err(e) = inventory::record(device, host, inspecting.then_some(&value)) {
+                eprintln!("Relay device metadata: {e:#}")
+            }
+            value
         } else {
             validate(host)?;
             let (mut ssh, bridge) = extensions::ssh(device, host)?;

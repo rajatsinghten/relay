@@ -26,6 +26,8 @@ jobs:
       - run: cargo build --locked
       - run: python tests/pair.py target/debug/relay
         timeout-minutes: 2
+      - run: python tests/polish.py target/debug/relay
+        timeout-minutes: 4
       - run: python tests/preview.py target/debug/relay
         timeout-minutes: 4
       - if: runner.os != 'Windows'

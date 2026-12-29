@@ -233,6 +233,7 @@ pub fn paired(host: &str) -> bool {
 }
 pub fn forget(host: &str) -> Result<()> {
     let (_, id) = route(host)?;
+    inventory::forget(host)?;
     let path = keyfile(id, false)?;
     if path.try_exists()? {
         fs::remove_file(path)?;
@@ -617,8 +618,9 @@ pub fn ask(ip: Option<String>) -> Result<String> {
         eprintln!("  Connecting to {ip}...");
         enroll(&ip, &code)?
     };
-    transport::call(&name, Op::Inspect { hardware: false }, 30, None, None)
+    let info = transport::call(&name, Op::Inspect { hardware: false }, 30, None, None)
         .context("Paired, but the command check failed")?;
+    inventory::paired(&name, &info)?;
     Ok(name)
 }
 

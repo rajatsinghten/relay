@@ -19,11 +19,14 @@ mod gate;
 mod grants;
 #[cfg(any(windows, test))]
 mod install_log;
+mod inventory;
 mod jobs;
 mod login;
 mod mcp;
 mod menu;
+mod onboarding;
 mod pair;
+mod runtime;
 mod sandbox;
 mod service;
 mod setup;
@@ -147,6 +150,8 @@ enum Cmd {
         local_port: Option<u16>,
     },
     Mcp {
+        #[command(subcommand)]
+        action: Option<onboarding::Action>,
         #[arg(long)]
         profile: Option<String>,
     },
@@ -155,6 +160,8 @@ enum Cmd {
     Setup,
     /// Start the receiver. Only for trusted full-account SSH users.
     Serve {
+        #[arg(long)]
+        allow_visible: bool,
         #[arg(long)]
         auto: bool,
     },
@@ -171,7 +178,10 @@ enum Cmd {
     Remove {
         name: String,
     },
-    Devices,
+    Devices {
+        #[arg(long)]
+        probe: bool,
+    },
     /// Paste an Anywhere code at the prompt, or supply the LAN address.
     Pair {
         address: Option<String>,
@@ -186,6 +196,8 @@ enum Cmd {
         /// Request a separate elevated session with fresh pairing.
         #[arg(long, conflicts_with = "loopback")]
         admin: bool,
+        #[arg(long)]
+        allow_visible: bool,
     },
     /// Authenticate once via OpenSSH for CLI and MCP (macOS/Linux).
     Login {
@@ -211,6 +223,8 @@ enum Cmd {
     },
     Exec {
         device: String,
+        #[arg(long, conflicts_with = "shell")]
+        visible: bool,
         #[arg(long)]
         cwd: Option<String>,
         #[arg(long, conflicts_with = "argv")]
@@ -224,6 +238,12 @@ enum Cmd {
         cwd: Option<String>,
         #[command(flatten)]
         script: Script,
+        #[arg(long = "script", requires = "lang")]
+        file: Option<PathBuf>,
+        #[arg(long,requires="file",value_parser=["bash","powershell","python","node"])]
+        lang: Option<String>,
+        #[arg(long)]
+        visible: bool,
         #[arg(long)]
         background: bool,
         #[arg(long)]
@@ -353,6 +373,15 @@ enum Op {
         argv: Vec<String>,
         shell: Option<String>,
     },
+    VisibleCommand {
+        cwd: Option<String>,
+        argv: Vec<String>,
+    },
+    Visible {
+        cwd: Option<String>,
+        runtime: String,
+        args: Vec<String>,
+    },
     Run {
         cwd: Option<String>,
         runtime: String,
@@ -422,7 +451,12 @@ fn home() -> Result<PathBuf> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.recursive(true).create(&p)?;
+    builder.recursive(true).create(&p).with_context(|| {
+        format!(
+            "Cannot create Relay state directory {}. Check permissions and sandbox access",
+            p.display()
+        )
+    })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -440,7 +474,8 @@ fn profiles() -> Result<BTreeMap<String, String>> {
     if !p.try_exists()? {
         return Ok(BTreeMap::new());
     }
-    Ok(serde_json::from_slice(&fs::read(p)?)?)
+    serde_json::from_slice(&fs::read(&p).with_context(|| format!("Cannot read {}", p.display()))?)
+        .with_context(|| format!("Invalid device registry {}", p.display()))
 }
 fn profile(name: String, ssh: Option<String>) -> Result<Value> {
     ensure!(
@@ -526,7 +561,12 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             fallback,
             clear,
         } => return extensions::route(&device, fallback, clear),
-        Mcp { profile } => return mcp::serve(profile),
+        Mcp { profile, action } => {
+            return match action {
+                None => mcp::serve(profile),
+                Some(action) => onboarding::dispatch(action),
+            };
+        }
         Forward {
             device,
             port,
@@ -561,7 +601,13 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             return terminal::attach("local".into(), name, 0);
         }
         Setup => return menu::setup_menu(),
-        Serve { auto } => return transport::serve(auto),
+        Serve {
+            auto,
+            allow_visible,
+        } => {
+            runtime::permit(allow_visible);
+            return transport::serve(auto);
+        }
         Bridge { stdio: true } => return transport::bridge(),
         Bridge { .. } => bail!("Expected --stdio"),
         Pair { address } => {
@@ -571,8 +617,18 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             loopback,
             anywhere,
             admin,
-        } => return admin::receive(loopback, anywhere, admin),
-        Devices => return Ok(json!({"local":true,"profiles":profiles()?})),
+            allow_visible,
+        } => {
+            runtime::permit(allow_visible);
+            return admin::receive(loopback, anywhere, admin);
+        }
+        Devices { probe } => {
+            return if json {
+                inventory::list(probe)
+            } else {
+                inventory::display(probe)
+            };
+        }
         Add { name, ssh } => return profile(name, Some(ssh)),
         Remove { name } => return profile(name, None),
         Login { device, windows } => return login::session(&device, Some(windows)),
@@ -584,11 +640,22 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             cwd,
             argv,
             shell,
-        } => (device, Op::Exec { cwd, argv, shell }),
+            visible,
+        } => (
+            device,
+            if visible {
+                Op::VisibleCommand { cwd, argv }
+            } else {
+                Op::Exec { cwd, argv, shell }
+            },
+        ),
         Run {
             device,
             cwd,
             script,
+            file,
+            lang,
+            visible,
             background,
             upload,
             args,
@@ -596,6 +663,8 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             if background {
                 ensure!(
                     !upload
+                        && !visible
+                        && file.is_none()
                         && script.python.is_none()
                         && script.bash.is_none()
                         && script.node.is_none()
@@ -604,7 +673,20 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
                 );
                 return terminal::call(&device, jobs::Action::Start { argv: args, cwd });
             }
+            ensure!(
+                file.is_none()
+                    || [
+                        &script.python,
+                        &script.bash,
+                        &script.node,
+                        &script.powershell
+                    ]
+                    .iter()
+                    .all(|x| x.is_none()),
+                "Choose either --script FILE --lang NAME or one interpreter flag"
+            );
             let (runtime, p) = [
+                (lang.as_deref().unwrap_or(""), file),
                 ("python", script.python),
                 ("node", script.node),
                 ("bash", script.bash),
@@ -613,15 +695,24 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             .into_iter()
             .find_map(|(r, p)| p.map(|f| (r, f)))
             .context("Interpreter required")?;
-            ensure!(p.is_file(), "Expected a script file");
+            ensure!(p.is_file(), "Cannot read script {}", p.display());
             input = Some(p);
             (
                 device,
-                Op::Run {
-                    cwd,
-                    runtime: runtime.into(),
-                    upload,
-                    args,
+                if visible {
+                    ensure!(!upload, "Use --visible without --upload");
+                    Op::Visible {
+                        cwd,
+                        runtime: runtime.into(),
+                        args,
+                    }
+                } else {
+                    Op::Run {
+                        cwd,
+                        runtime: runtime.into(),
+                        upload,
+                        args,
+                    }
                 },
             )
         }

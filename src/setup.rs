@@ -3,11 +3,17 @@ use super::*;
 
 #[cfg(windows)]
 pub(crate) fn powershell() -> Command {
+    let mut cmd = ps_host();
+    cmd.arg("-Command");
+    cmd
+}
+#[cfg(windows)]
+pub(crate) fn ps_host() -> Command {
     let mut cmd = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
     );
-    cmd.args(["-NoProfile", "-NonInteractive", "-Command"]);
+    cmd.args(["-NoProfile", "-NonInteractive"]);
     cmd
 }
 

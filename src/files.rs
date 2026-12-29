@@ -13,6 +13,10 @@ pub struct Entry {
 }
 pub fn path(s: &str) -> Result<PathBuf> {
     ensure!(!s.is_empty(), "Empty path");
+    if s == "@desktop" || s.starts_with("@desktop/") {
+        let root = dirs::desktop_dir().context("Desktop folder unavailable")?;
+        return Ok(root.join(s.get(9..).unwrap_or("")));
+    }
     if s == "~" || s.starts_with("~/") || s.starts_with("~\\") {
         return Ok(dirs::home_dir()
             .context("No home")?

@@ -11,7 +11,13 @@ fn execute(
 ) -> Result<Value> {
     ensure!((1..=86400).contains(&timeout), "Invalid timeout");
     if let Some(dir) = cwd {
-        cmd.current_dir(path(&dir)?);
+        let resolved = path(&dir)?;
+        ensure!(
+            resolved.is_dir(),
+            "Working directory {} does not exist or is inaccessible",
+            resolved.display()
+        );
+        cmd.current_dir(resolved);
     }
     let out = tempfile::tempfile()?;
     let err = tempfile::tempfile()?;
@@ -25,9 +31,14 @@ fn execute(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = cmd
-        .spawn()
-        .context("Unable to launch target program. Check runtime and cwd")?;
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let mut child = cmd.spawn().with_context(|| {
+        format!(
+            "Cannot launch {program} in {}. Available runtimes: {}",
+            cmd.get_current_dir().unwrap_or(Path::new(".")).display(),
+            runtime::available()
+        )
+    })?;
     let status = child.wait_timeout(Duration::from_secs(timeout))?;
     if status.is_none() {
         #[cfg(unix)]
@@ -51,8 +62,19 @@ fn execute(
     }
     let (stdout, a) = capture(out)?;
     let (stderr, b) = capture(err)?;
+    let error_code = if status.is_none() {
+        Some("TIMEOUT")
+    } else if status.is_some_and(|s| !s.success()) {
+        Some(if stderr.contains("EXECUTION_POLICY:") {
+            "EXECUTION_POLICY"
+        } else {
+            "PROCESS_FAILED"
+        })
+    } else {
+        None
+    };
     Ok(
-        json!({"stdout":stdout,"stderr":stderr,"truncated":a||b,"timeout":status.is_none(),"exit_code":status.map(|s|s.code().unwrap_or(1)).unwrap_or(124)}),
+        json!({"error_code":error_code,"runtime_used":program,"timed_out":status.is_none(),"stdout":stdout,"stderr":stderr,"truncated":a||b,"timeout":status.is_none(),"exit_code":status.map(|s|s.code().unwrap_or(1)).unwrap_or(124)}),
     )
 }
 pub fn run(req: Request, input: Option<PathBuf>) -> Result<Value> {
@@ -98,7 +120,7 @@ pub fn run(req: Request, input: Option<PathBuf>) -> Result<Value> {
         Job { action } => jobs::run(action),
         Forward { port } => Ok(json!({"port":port})),
         Inspect { hardware } => {
-            let mut info = json!({"hostname":sysinfo::System::host_name(),"os":sysinfo::System::long_os_version(),"arch":std::env::consts::ARCH,"cwd":std::env::current_dir()?});
+            let mut info = json!({"runtimes":runtime::available(),"desktop":dirs::desktop_dir(),"visible_enabled":runtime::permitted(),"hostname":sysinfo::System::host_name(),"os":sysinfo::System::long_os_version(),"arch":std::env::consts::ARCH,"cwd":std::env::current_dir()?});
             if hardware {
                 let mut sys = sysinfo::System::new();
                 sys.refresh_memory();
@@ -119,50 +141,50 @@ pub fn run(req: Request, input: Option<PathBuf>) -> Result<Value> {
                 c.args(["-c", &s]);
                 c
             } else {
-                let mut c = Command::new(argv.first().context("Empty argv")?);
+                let name = argv.first().context("Empty argv")?;
+                let mut c = Command::new(
+                    if cfg!(windows)
+                        && matches!(name.as_str(), "python" | "node" | "bash" | "powershell")
+                    {
+                        runtime::program(name)?
+                    } else {
+                        PathBuf::from(name)
+                    },
+                );
                 c.args(&argv[1..]);
                 c
             };
             cmd.env("RELAY_TARGET", "1");
             execute(cmd, cwd, None, req.timeout)
         }
+        VisibleCommand { cwd, argv } => runtime::visible(cwd, None, argv),
+        Visible { cwd, runtime, args } => runtime::visible(cwd, Some((&runtime, source()?)), args),
         Run {
             cwd,
             runtime,
             upload,
             args,
         } => {
-            let (program, ext) = match runtime.as_str() {
-                "python" => (if cfg!(windows) { "python" } else { "python3" }, "py"),
-                "node" => ("node", "js"),
-                "bash" => ("bash", "sh"),
-                "powershell" => (
-                    if cfg!(windows) {
-                        "powershell.exe"
-                    } else {
-                        "pwsh"
-                    },
-                    "ps1",
-                ),
-                _ => bail!("Unknown runtime"),
-            };
+            let program = runtime::program(&runtime)?;
             let mut cmd = Command::new(program);
-            if runtime == "powershell" {
-                cmd.args(["-NoProfile", "-File"]);
-            }
             let src = source()?;
             ensure!(src.is_file(), "Expected script");
-            let stdin = if upload {
-                let staged = src.with_extension(ext);
-                fs::rename(src, &staged)?;
-                cmd.arg(staged);
-                None
+            let staged = src.with_extension(match runtime.as_str() {
+                "python" => "py",
+                "node" => "js",
+                "bash" => "sh",
+                _ => "ps1",
+            });
+            if upload {
+                fs::rename(src, &staged)?
+            }
+            if runtime == "powershell" {
+                runtime::powershell(&mut cmd, &staged, &args, upload)?;
             } else {
-                cmd.arg("-");
-                Some(src)
-            };
-            cmd.args(args);
-            execute(cmd, cwd, stdin, req.timeout)
+                cmd.arg(if upload { &staged } else { Path::new("-") })
+                    .args(args);
+            }
+            execute(cmd, cwd, (!upload).then_some(src), req.timeout)
         }
         Search {
             root,

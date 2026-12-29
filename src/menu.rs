@@ -89,13 +89,29 @@ pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usi
 }
 fn device() -> Result<Option<String>> {
     let devices = profiles()?;
+    let details = inventory::rows(&devices);
+    let labels: BTreeMap<_, _> = details
+        .iter()
+        .map(|(n, r)| {
+            (
+                n.clone(),
+                format!(
+                    "{} · {} · {} · last seen {}",
+                    r["hostname"].as_str().unwrap_or("Paired"),
+                    r["network"].as_str().unwrap_or(""),
+                    r["privilege"].as_str().unwrap_or(""),
+                    r["last_seen"].as_str().unwrap_or("unknown")
+                ),
+            )
+        })
+        .collect();
     let mut rows: Vec<_> = devices
         .iter()
         .map(|(name, host)| {
             (
                 name.as_str(),
                 if pair::paired(host) {
-                    "Paired · passwordless"
+                    labels[name].as_str()
                 } else {
                     host.as_str()
                 },
@@ -194,7 +210,7 @@ pub fn setup_menu() -> Result<Value> {
     Ok(Value::Null)
 }
 
-fn pause(message: &str) {
+pub(crate) fn pause(message: &str) {
     eprintln!("\n  {message}\n  Press Enter to return to the menu.");
     let _ = io::stdin().read_line(&mut String::new());
 }
@@ -271,6 +287,23 @@ pub fn run() -> Result<()> {
                 else {
                     continue;
                 };
+                #[cfg(windows)]
+                {
+                    let Some(choice) = choose(
+                        "Visible desktop launches",
+                        &[
+                            ("Off", "Use normal background execution"),
+                            (
+                                "Allow visible windows",
+                                "Permit explicit launches in this Windows session",
+                            ),
+                        ],
+                    )?
+                    else {
+                        continue;
+                    };
+                    runtime::permit(choice == 1);
+                }
                 if let Err(e) = admin::receive(false, network == 1, level == 1) {
                     pause(&format!("Could not start receiver. {e:#}"))
                 }
@@ -333,10 +366,17 @@ pub fn run() -> Result<()> {
                 };
                 let paired = profiles()?.get(&d).is_some_and(|h| pair::paired(h));
                 let mut actions = vec![
-                    ("Open shell", "Start a terminal using existing SSH access"),
+                    ("Open shell", "Start an interactive terminal on this device"),
                     ("Resume shell", "Reattach to a running terminal"),
                     ("Dashboard", "Inspect this device"),
                 ];
+                if paired {
+                    actions.push((
+                        "Connect to AI agent (MCP)",
+                        "Choose client, workspace and allowed tools",
+                    ));
+                    actions.push(("Forget device", "Remove only this saved connection"));
+                }
                 if cfg!(unix) && !paired {
                     actions.extend([
                         (
@@ -398,6 +438,23 @@ pub fn run() -> Result<()> {
                         }
                         Some(2) => {
                             extensions::dashboard(&d)?;
+                        }
+                        Some(3) if paired => match onboarding::interactive(&d) {
+                            Ok(()) => (),
+                            Err(e) => pause(&format!("Setup failed: {e:#}")),
+                        },
+                        Some(4) if paired => {
+                            if choose(
+                                &format!("Forget {d}?"),
+                                &[
+                                    ("Cancel", "Keep device"),
+                                    ("Forget", "Profiles using it will require rebinding"),
+                                ],
+                            )? == Some(1)
+                            {
+                                profile(d.clone(), None)?;
+                                break;
+                            }
                         }
                         Some(i @ (3 | 4)) => {
                             login::session(&d, Some(i == 4))?;

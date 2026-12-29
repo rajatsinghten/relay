@@ -7,5 +7,10 @@ fn main() {
         && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
     {
         println!("cargo:rustc-link-arg-bin=relay=/STACK:8388608");
+        println!("cargo:rerun-if-changed=assets/relay.rc");
+        println!("cargo:rerun-if-changed=assets/relay.ico");
+        embed_resource::compile("assets/relay.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("embed Relay icon");
     }
 }

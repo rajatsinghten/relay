@@ -4,15 +4,40 @@ use jobs::Action as Job;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Profile {
-    devices: Vec<String>,
-    workspace: PathBuf,
-    tools: Option<Vec<String>>,
+pub(crate) struct Profile {
+    #[serde(default)]
+    pub bindings: BTreeMap<String, String>,
+    pub devices: Vec<String>,
+    pub workspace: PathBuf,
+    pub tools: Option<Vec<String>>,
+}
+impl Profile {
+    pub fn validate(&self, map: &BTreeMap<String, String>) -> Result<()> {
+        ensure!(
+            self.workspace.is_dir(),
+            "Invalid workspace {}",
+            self.workspace.display()
+        );
+        for d in &self.devices {
+            ensure!(
+                d == "local" || map.contains_key(d),
+                "Missing device {d}. Use relay mcp setup to rebind"
+            );
+            if let Some(host) = self.bindings.get(d) {
+                ensure!(
+                    Some(host) == map.get(d),
+                    "Pairing changed for {d}. Rebind with relay mcp setup"
+                )
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Clone)]
 struct Server {
+    source: Option<Arc<(PathBuf, String)>>,
     policy: Arc<Profile>,
     identity: String,
     forwards: Arc<Mutex<BTreeMap<String, (String, forward::Forward)>>>,
@@ -75,8 +100,8 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ),
     (
         "execute_command",
-        "Run argv or explicit shell command and wait",
-        "argv? shell? cwd? timeout?",
+        "Run argv or a shell command. Visible Windows argv returns a launch receipt only",
+        "argv? shell? cwd? timeout? visible?",
     ),
     (
         "start_process",
@@ -85,8 +110,8 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ),
     (
         "run_script",
-        "Run inline source or a local_path with python, node, bash or powershell",
-        "interpreter source? local_path? mode? args? cwd? timeout?",
+        "Run source or local_path. Visible Windows mode returns launch status, not completion",
+        "interpreter source? local_path? mode? args? cwd? timeout? visible?",
     ),
     (
         "run_sandbox",
@@ -160,7 +185,12 @@ impl Server {
                         json!({"type":"integer","minimum":0})
                     }
                     "argv" | "args" => json!({"type":"array","items":{"type":"string"}}),
-                    "wait" | "recursive" | "hardware" | "overwrite" => json!({"type":"boolean"}),
+                    "visible" | "wait" | "recursive" | "hardware" | "overwrite" => {
+                        json!({"type":"boolean"})
+                    }
+                    "interpreter" => {
+                        json!({"type":"string","enum":["python","node","bash","powershell"]})
+                    }
                     "mode" => json!({"type":"string","enum":["stdin","upload"]}),
                     _ => json!({"type":"string"}),
                 };
@@ -187,6 +217,15 @@ impl Server {
         Ok(path)
     }
     fn invoke(&self, name: &str, a: Value) -> Result<Value> {
+        if let Some(source) = &self.source {
+            ensure!(
+                fs::read_to_string(&source.0).as_ref().ok() == Some(&source.1),
+                "MCP profile changed. Restart the agent before using this connection"
+            )
+        }
+        let mut map = profiles()?;
+        map.retain(|k, _| self.policy.devices.contains(k));
+        self.policy.validate(&map)?;
         let tool = self.get_tool(name).context("Tool disabled")?;
         let props = &tool.input_schema["properties"];
         for (k, v) in a.as_object().context("Expected object")? {
@@ -215,7 +254,7 @@ impl Server {
             }
         };
         if name == "list_machines" {
-            return Ok(json!({"devices":self.policy.devices}));
+            return Ok(json!({"devices":self.policy.devices,"details":inventory::rows(&map)}));
         }
         let d = required("device")?;
         ensure!(self.policy.devices.contains(&d), "OUT_OF_SCOPE");
@@ -297,10 +336,18 @@ impl Server {
                     shell.is_some() == argv.is_empty(),
                     "Supply exactly one of argv or shell"
                 );
-                Op::Exec {
-                    argv,
-                    shell,
-                    cwd: string("cwd"),
+                if flag("visible") {
+                    ensure!(shell.is_none(), "Visible commands require argv");
+                    Op::VisibleCommand {
+                        argv,
+                        cwd: string("cwd"),
+                    }
+                } else {
+                    Op::Exec {
+                        argv,
+                        shell,
+                        cwd: string("cwd"),
+                    }
                 }
             }
             "run_sandbox" => {
@@ -326,11 +373,23 @@ impl Server {
                 } else {
                     self.local(&local.unwrap(), false)?
                 });
-                Op::Run {
-                    cwd: string("cwd"),
-                    runtime: required("interpreter")?,
-                    upload: string("mode").as_deref() == Some("upload"),
-                    args: args("args")?,
+                if flag("visible") {
+                    ensure!(
+                        string("mode").as_deref() != Some("upload"),
+                        "Use visible mode without upload"
+                    );
+                    Op::Visible {
+                        cwd: string("cwd"),
+                        runtime: required("interpreter")?,
+                        args: args("args")?,
+                    }
+                } else {
+                    Op::Run {
+                        cwd: string("cwd"),
+                        runtime: required("interpreter")?,
+                        upload: string("mode").as_deref() == Some("upload"),
+                        args: args("args")?,
+                    }
                 }
             }
             "start_process" => {
@@ -445,6 +504,7 @@ impl ServerHandler for Server {
     }
 }
 pub fn serve(profile: Option<String>) -> Result<Value> {
+    let mut source = None;
     let mut policy = if let Some(ref p) = profile {
         ensure!(
             !p.is_empty()
@@ -452,27 +512,32 @@ pub fn serve(profile: Option<String>) -> Result<Value> {
                     .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
             "Invalid profile"
         );
-        toml::from_str(&fs::read_to_string(
-            home()?.join("profiles").join(format!("{p}.toml")),
-        )?)?
+        let path = home()?.join("profiles").join(format!("{p}.toml"));
+        let raw = fs::read_to_string(&path)
+            .with_context(|| format!("Cannot read profile {}", path.display()))?;
+        let parsed = toml::from_str(&raw).with_context(|| format!("Invalid profile {p}"))?;
+        source = Some(Arc::new((path, raw)));
+        parsed
     } else {
         Profile {
+            bindings: BTreeMap::new(),
             devices: vec!["local".into()],
             workspace: std::env::current_dir()?,
             tools: None,
         }
     };
-    policy.workspace = policy.workspace.canonicalize()?;
-    ensure!(policy.workspace.is_dir(), "Invalid workspace");
     let devices = profiles()?;
-    ensure!(
-        policy
-            .devices
-            .iter()
-            .all(|d| d == "local" || devices.contains_key(d)),
-        "Profile includes unregistered device"
-    );
+    policy
+        .validate(&devices)
+        .with_context(|| format!("Invalid profile {}", profile.as_deref().unwrap_or("local")))?;
+    for name in &policy.devices {
+        if let Some(route) = devices.get(name) {
+            policy.bindings.insert(name.clone(), route.clone());
+        }
+    }
+    policy.workspace = policy.workspace.canonicalize()?;
     let server = Server {
+        source,
         identity: format!("{}-{}", profile.unwrap_or("local".into()), Uuid::new_v4()),
         policy: Arc::new(policy),
         forwards: Default::default(),

@@ -1,3 +1,5 @@
+<img src="assets/relay.png" width="112" height="112" alt="Relay fuse icon">
+
 # Relay
 
 Relay lets you run commands, edit files, and share live terminals across computers from one CLI or coding agent. Choose Anywhere for different networks, Local network for direct LAN pairing, SSH for existing servers, or local IPC on one machine. No Relay account is required.
@@ -16,7 +18,7 @@ Relay lets you run commands, edit files, and share live terminals across compute
 
 ## Pair two computers
 
-Use preview.6 on both computers. Neither pairing mode requires OpenSSH or a Windows login password.
+Use preview.7 on both computers. Neither pairing mode requires OpenSSH or a Windows login password.
 
 1. On the receiving PC open **Relay → Serve → Standard user**. Select a network mode below. Keep the receiver window open.
 2. On the controller open **Relay → Connect → Pair new PC**. Paste the complete code for Anywhere, or enter the LAN address followed by the short code for Local network. Relay verifies the connection, saves the device and offers **Open shell**.
@@ -122,7 +124,36 @@ Receiver approval is separate from sign-in. On a trusted machine, start `relay s
 
 The examples below use `office` as the device name. Both `connect` and `doctor` probe the receiver.
 
+### Find a device
+
+Run `relay devices` to see each hostname, stable CLI alias, network, privilege level and last successful contact. Use `relay devices --json` for the original route map and additional `details`. Existing entries gain hostname and OS information on their next successful inspection. The original pairing date of older entries may be unknown.
+
+`relay devices --probe` checks paired receivers concurrently for up to three seconds. Unknown means the check was inconclusive. SSH entries are never probed automatically. Use `relay doctor DEVICE --json` for the full inspection, including executable paths, desktop folder and visible launch settings. Use the exact alias in commands. Two machines can share a hostname.
+
 ## Files and scripts
+
+Use `@desktop` to resolve the signed-in receiver account's desktop, including redirected folders. Use `--script FILE --lang NAME` with `powershell`, `bash`, `python` or `node`. Existing interpreter flags remain available.
+
+```sh
+relay run office --script ./check.ps1 --lang powershell
+relay run office --upload --lang bash --script ./count.sh
+relay push ./count.sh office:@desktop/count.sh
+```
+
+PowerShell reads the entire UTF-8 input before invoking a script block. Upload mode executes the file under the receiver's execution policy. If Windows blocks a file, review the reported policy and use a script permitted on that computer. Relay does not automatically retry. Foreground JSON results include `runtime_used`, `exit_code`, `stdout`, `stderr`, `truncated`, `error_code`, `timeout` and `timed_out`.
+
+### Show a Windows console
+
+On the Windows receiver choose **Allow visible windows** when starting Serve or add `--allow-visible` to `relay receive`. This is an explicit request for a local console, separate from terminal streaming.
+
+```sh
+relay run office --visible --bash ./count.sh
+relay exec office --visible -- hostname.exe
+```
+
+For MCP set `visible` to `true` on `run_script` or `execute_command` with argv. A successful launch returns the console PID, session ID and window handle. The console stays open. The receipt confirms launch only. Use regular execution for captured output and exit status. Session 0, noninteractive desktops and console hosts without a verifiable visible window are unsupported. This option does not restrict what full account commands can launch.
+
+### Other examples
 
 Examples use POSIX shell quoting. Substitute Windows paths such as `'office:C:\Projects\report.csv'` when appropriate.
 
@@ -223,6 +254,25 @@ Open http://127.0.0.1:5173 on the controller. Relay binds IPv4 loopback and uses
 
 ## MCP integration
 
+After pairing, select **Connect to AI agent (MCP)**. Choose Codex, Claude Code, Antigravity, Antigravity IDE, Command Code, Cursor or generic stdio. Select tools, enter the local workspace and review the changes. Saving writes one profile per client. Generic mode prints the client configuration for you to install. Restart the client to refresh its tool list.
+
+The equivalent CLI flow uses the device alias from `relay devices`. The first setup command previews the change.
+
+```sh
+relay mcp status --json
+relay mcp setup --client codex --device pc-192-168-1-8 --access coding
+relay mcp setup --client codex --device pc-192-168-1-8 --access coding --apply
+relay mcp check --profile agent-codex --device pc-192-168-1-8
+```
+
+Use `--workspace PATH` to change the default workspace from the current directory. Access defaults to `inspect`. The `coding` preset adds scripts, commands and common file tools. The `all` preset includes sessions and forwarding. Commands have the receiver account's full permissions.
+
+Setup checks the generated server over stdio, discovers tools and inspects the approved target. This verifies the Relay server independently of whether your AI client has reloaded. Ask the agent to call `list_machines` and then `inspect_machine` to verify the client connection. Use `relay mcp status --probe` for an optional network check.
+
+Generated profiles pin a specific pairing. After an administrator restart, pair again and explicitly select the new device. CLI replacements require `--replace --apply`. An existing MCP process rejects a changed profile until restarted. Use `relay mcp undo --client codex` to restore the last setup if both files are unchanged. Each backup can include other client secrets. Protect the Relay state directory. The setup editor expects standard JSON or Codex TOML. For custom client locations use generic mode.
+
+### Manual profiles
+
 Run `relay mcp` over stdio for local-only operation from the current workspace. To expose remote machines, register them first and create a profile in the controller's Relay state directory. Run `relay devices` once to create the private state directory, then create its `profiles` subdirectory. Use the appropriate path for the `coding` profile.
 
 - macOS — `~/Library/Application Support/relay/profiles/coding.toml`
@@ -284,6 +334,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
 python3 tests/pair.py target/debug/relay
+python3 tests/polish.py target/debug/relay
 python3 tests/anywhere.py target/debug/relay  # opt-in, uses public Iroh services
 RELAY_RELAY_ONLY=1 python3 tests/anywhere.py target/debug/relay  # disable direct paths
 python3 tests/preview.py target/debug/relay
