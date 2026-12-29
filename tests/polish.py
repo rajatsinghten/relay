@@ -4,6 +4,7 @@ import re, shutil
 
 with tempfile.TemporaryDirectory(dir=None if os.name=="nt" else "/tmp") as tmp, ExitStack() as stack:
     root=Path(tmp)
+    stack.callback(os.chdir, Path.cwd())
     os.chdir(root)
     home=root/"controller"
     os.environ.update(HOME=tmp,CODEX_HOME=str(root/"codex"),RELAY_HOME=str(home))

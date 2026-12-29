@@ -10,6 +10,7 @@ from preview import Agent
 
 exe=str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+    stack.callback(os.chdir, Path.cwd())
     os.chdir(tmp)
     home=Path(tmp)/"controller"
     os.environ["RELAY_HOME"]=str(home)
