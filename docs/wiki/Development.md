@@ -1,38 +1,30 @@
 # Development and testing
 
-## Platform coverage
+This page is for people changing Relay itself. To use a prebuilt app, follow [Getting started](Getting-started.md).
 
-| Feature | Verified target scope |
-| --- | --- |
-| Trusted receiver, CLI, MCP, sync, compute sandbox | macOS, Windows and Linux native builds |
-| Restricted SSH hosting | Linux with openat2 and procfs, dedicated identity required |
-| Managed tmux and existing pane inspection | Linux with tmux installed |
-| Terminal takeover and dashboard UI tests | macOS and Linux |
-| Direct SSH, catalog and optional jump fallback | Tested from macOS to Linux |
+## Build and run a local check
 
-## Try it locally
+Install stable Rust with Cargo. For the commands below, open a macOS or Linux terminal in the repository root. On Windows use `.\target\debug\relay.exe` for the debug executable.
 
-From the repository root, use stable Rust to install Relay on each machine. Run the same build on both ends.
+In the first terminal, build Relay and start a receiver that asks before it runs anything.
 
 ```sh
-cargo install --locked --path .
-relay serve
+cargo build --locked
+./target/debug/relay serve
 ```
 
-Leave the receiver running. In another terminal run the following, approving each operation in the first terminal.
+In a second terminal in the same directory, use the same binary. The special name `local` selects the receiver on this computer.
 
 ```sh
-relay doctor local
-relay exec local -- whoami
-relay find local '*.rs' --root .
-relay inspect local --hardware
+./target/debug/relay doctor local
+./target/debug/relay exec local -- whoami
 ```
 
-The receiver uses its startup directory for relative paths. Use absolute target paths or `--cwd` for execution. The default receiver serializes approval prompts and waits for an explicit `yes`. Use `relay serve --auto` only in a trusted environment to approve all incoming requests concurrently. Stop it with Ctrl+C. The receiver must keep running for operations to continue after disconnect.
+Approve each request with `yes` in the first terminal. Check the machine details and account name in the second. Press Ctrl+C in the first terminal to stop the receiver before running the tests.
 
-## Release packages and tests
+## Run the checks
 
-GitHub Actions produces a standalone binary, a platform-specific npm tarball, and SHA256SUMS for each passing native runner. Download the artifact for your OS and CPU. Verify the checksum before installing. On Unix, restore executable permissions with `chmod +x relay` if needed. Install the tarball with `npm install -g --foreground-scripts ./FILE.tgz`. Native previews are unsigned. The npm tarballs are not published to the registry. The npm launcher requires Node 18 or newer. The native CLI has no Node dependency.
+Start with formatting, linting and Rust tests. The Python integration tests use the debug build above. Use Python 3 and follow the platform notes in [the CI workflow](https://github.com/rajatsinghten/relay/blob/main/.github/workflows/ci.yml).
 
 ```sh
 cargo fmt --check
@@ -41,24 +33,51 @@ cargo test --locked
 cargo build --locked
 python3 tests/pair.py target/debug/relay
 python3 tests/polish.py target/debug/relay
-python3 tests/anywhere.py target/debug/relay  # opt-in, uses public Iroh services
-RELAY_RELAY_ONLY=1 python3 tests/anywhere.py target/debug/relay  # disable direct paths
 python3 tests/preview.py target/debug/relay
 python3 tests/extensions.py target/debug/relay
+python3 tests/menu.py target/debug/relay       # Unix
 python3 tests/dashboard.py target/debug/relay  # Unix
 tests/isolation.sh  # Linux with Docker, disposable restricted SSH and tmux tests
 python3 tests/takeover.py target/debug/relay  # Unix
 python3 tests/login.py target/debug/relay     # macOS/Linux, stub service manager
+```
+
+## Optional network tests
+
+Run these separately if you want to exercise Anywhere using public Iroh services. The second run forces the relay path.
+
+```sh
+python3 tests/anywhere.py target/debug/relay  # opt-in, uses public Iroh services
+RELAY_RELAY_ONLY=1 python3 tests/anywhere.py target/debug/relay  # disable direct paths
+```
+
+The opt-in SSH test requires a disposable POSIX receiver with Python 3 and a configured MCP profile named `coding` and a registered alias in place of `DEVICE`. It creates a temporary project, edits and serves an HTML file, reconnects, verifies a forwarded HTTP request, and removes the project.
+
+```sh
+python3 tests/remote.py target/debug/relay coding DEVICE
+```
+
+## Build release packages
+
+Use Node 18 or later for the npm launcher. The native app runs without Node. For packaging requirements and platform-specific setup tests, follow the CI workflow linked above.
+
+```sh
 cargo build --locked --release
 node packages/npm/pack.mjs
 node packages/npm/test.mjs
 ```
 
-The opt-in SSH test requires a disposable POSIX receiver with Python 3 and a configured MCP profile. It creates a temporary project, edits and serves an HTML file, reconnects, verifies a forwarded HTTP request, and removes the project.
+Preview downloads are unsigned. Check the release checksums before installing. The platform-specific npm tarball can be installed with `npm install -g --foreground-scripts ./FILE.tgz`, replacing `FILE.tgz` with its path.
 
-```sh
-python3 tests/remote.py target/debug/relay coding office
-```
+## Platform coverage
+
+| Feature | Target scope |
+| --- | --- |
+| Trusted receiver, CLI, MCP, sync, compute sandbox | macOS, Windows and Linux native builds |
+| Restricted SSH hosting | Linux with openat2 and procfs, dedicated identity required |
+| Managed tmux and existing pane inspection | Linux with tmux installed |
+| Terminal takeover and dashboard UI tests | macOS and Linux |
+| Direct SSH, catalog and optional jump fallback | Tested from macOS to Linux |
 
 ## Operating limits
 

@@ -1,6 +1,6 @@
 # Technical implementation
 
-Relay runs the coding agent on one computer and the requested program on another. The agent keeps the conversation. Relay carries the tool request and returns the result.
+Your coding agent stays on your computer. The other computer runs the requested program. Relay carries the tool request and returns the result.
 
 ## Trace a test run from Mac to Windows
 
@@ -79,4 +79,4 @@ For both code-pairing modes, Relay uses SPAKE2 during enrollment and Noise to pr
 | Requests, process execution and interpreter selection | [transport.rs](https://github.com/rajatsinghten/relay/blob/main/src/transport.rs) · [worker.rs](https://github.com/rajatsinghten/relay/blob/main/src/worker.rs) · [runtime.rs](https://github.com/rajatsinghten/relay/blob/main/src/runtime.rs) |
 | Transfers and terminal state | [files.rs](https://github.com/rajatsinghten/relay/blob/main/src/files.rs) · [jobs.rs](https://github.com/rajatsinghten/relay/blob/main/src/jobs.rs) · [terminal.rs](https://github.com/rajatsinghten/relay/blob/main/src/terminal.rs) |
 
-[Operating limits and tests](Development.md) · [Wiki home](https://github.com/rajatsinghten/relay/wiki)
+[Operating limits and tests](Development.md) · [Wiki home](Home.md)

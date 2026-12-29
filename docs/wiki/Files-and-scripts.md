@@ -1,71 +1,88 @@
 # Files and scripts
 
-In these examples, replace `office` with the alias from `relay devices`. A script starts on your computer as a file. Relay sends it to the receiver, which runs it with its own interpreter. Other project files stay on your computer unless you transfer them.
+Pairing gives you access to the other computer. Your project stays where it is until you copy it.
 
-## Run your first command
+Keep **Serve** open on the receiver. In a **new terminal on your Mac**, run `relay devices` and replace `DEVICE` below with the saved alias. These examples use a Windows receiver and a Mac shell.
 
-```sh
-relay doctor office --json
-relay exec office -- hostname
-```
+## Send a file and get it back
 
-Check the returned hostname before modifying files. If a program is missing, check `runtimes` in the doctor output. Windows receivers also look for Git Bash outside PATH.
-
-## Files and scripts
-
-Use `@desktop` to resolve the signed-in receiver account's desktop, including redirected folders. Use `--script FILE --lang NAME` with `powershell`, `bash`, `python` or `node`. Existing interpreter flags remain available.
+Start in a scratch folder with unused filenames. Create a file on the Mac, then send it to the Windows desktop.
 
 ```sh
-relay run office --script ./check.ps1 --lang powershell
-relay run office --upload --lang bash --script ./count.sh
-relay push ./count.sh office:@desktop/count.sh
+printf 'Hello from my Mac\n' > relay-hello.txt
+relay push ./relay-hello.txt 'DEVICE:@desktop/relay-hello.txt'
 ```
 
-PowerShell reads the entire UTF-8 input before invoking a script block. Upload mode executes the file under the receiver's execution policy. If Windows blocks a file, review the reported policy and use a script permitted on that computer. Relay does not automatically retry. Foreground JSON results include `runtime_used`, `exit_code`, `stdout`, `stderr`, `truncated`, `error_code`, `timeout` and `timed_out`.
+Look for `relay-hello.txt` on the receiving account’s desktop. Read the remote copy, then download it under a different name on your Mac.
 
-### Show a Windows console
+```sh
+relay cat DEVICE '@desktop/relay-hello.txt'
+relay pull 'DEVICE:@desktop/relay-hello.txt' ./returned.txt
+cat ./returned.txt
+```
+
+Both reads should print `Hello from my Mac`. The colon in `DEVICE:path` tells `push` and `pull` which side is remote. For `cat`, the device and path are separate arguments. Keep the quotes so your local shell leaves remote paths alone.
+
+If the file already exists, choose a new name. Use `--overwrite` only when you intend to replace a file. To find the actual Windows desktop path or check installed interpreters, run `relay doctor DEVICE --json`.
+
+## Run a script without copying a project
+
+Create a PowerShell script on the Mac and run it on Windows.
+
+```sh
+printf '%s\n' 'Write-Output $env:COMPUTERNAME' > hello.ps1
+relay run DEVICE --script ./hello.ps1 --lang powershell
+```
+
+The result should be the Windows computer name. Relay sends the script and returns its output. The receiver needs the selected interpreter (`powershell`, `python`, `bash` or `node`). Use `--upload` if the interpreter needs a temporary script file. Windows execution policy still applies.
+
+## Test a project on the other computer
+
+If the script imports nearby files, send the project together. For example, start in the directory containing a small `app` folder with `main.py`. Check its contents for credentials before copying it. The Windows PC needs Python and the project’s dependencies.
+
+```sh
+relay push ./app 'DEVICE:~/relay-app'
+relay exec DEVICE --cwd '~/relay-app' -- python main.py
+```
+
+`~/` means the receiving user’s home here. Use a new destination folder for `push`. The path after `--cwd` is the working directory on the receiver. On Linux or macOS, use `python3` if that’s the installed command.
+
+## Find and edit remote files
+
+```sh
+relay ls DEVICE '~/relay-app'
+relay find DEVICE '*.py' --root '~/relay-app'
+relay grep DEVICE TODO --root '~/relay-app'
+relay stat DEVICE '~/relay-app/main.py'
+relay cat DEVICE '~/relay-app/main.py'
+```
+
+To apply your own unified diff, use `relay patch DEVICE '~/relay-app/main.py' --from fix.diff --revision REVISION`. Replace `REVISION` with the current file hash from `stat`. If the file changed, review it again first. Transfers verify file contents but don’t preserve permissions or support symbolic links.
+
+## One-way sync
+
+For repeated changes, start with a dry run to a separate destination. Review the proposed files before running the second command. The optional third command keeps watching until Ctrl+C.
+
+```sh
+relay sync ./app 'DEVICE:~/relay-sync' --dry-run
+relay sync ./app 'DEVICE:~/relay-sync'
+relay sync ./app 'DEVICE:~/relay-sync' --watch
+```
+
+- **What changes?** Relay copies new or updated files one way. Deleting a file locally leaves the remote copy in place. Watch mode checks again two seconds after each pass.
+- **What if both copies changed?** Relay stops on a conflict. Compare the two versions before trying again. Files copied earlier in the pass stay updated.
+- **What gets skipped?** Sync skips common dependency and cache folders and some secrets, including `.env` variants. Check the dry run yourself. Symbolic links and special files stop the sync.
+- **Where can I sync?** The parent directory must exist. For a local destination use an absolute path. For restricted Linux access use a path relative to a durable grant.
+
+## Show a Windows console
 
 On the Windows receiver choose **Allow visible windows** when starting Serve or add `--allow-visible` to `relay receive`. This is an explicit request for a local console, separate from terminal streaming.
 
 ```sh
-relay run office --visible --bash ./count.sh
-relay exec office --visible -- hostname.exe
+relay exec DEVICE --visible -- hostname.exe
 ```
 
 For MCP set `visible` to `true` on `run_script` or `execute_command` with argv. A successful launch returns the console PID, session ID and window handle. The console stays open. The receipt confirms launch only. Use regular execution for captured output and exit status. Session 0, noninteractive desktops and console hosts without a verifiable visible window are unsupported. This option does not restrict what full account commands can launch.
-
-### Other examples
-
-Examples use POSIX shell quoting. Substitute Windows paths such as `'office:C:\Projects\report.csv'` when appropriate.
-
-```sh
-relay ls office '~/Documents'
-relay find office '*.pdf' --root '~/Documents' --modified yesterday
-relay grep office TODO --root '~/project'
-relay stat office '~/project/main.py'
-relay cat office '~/project/main.py'
-relay push ./project 'office:~/project-copy'
-relay run office --python ./report.py --cwd '~/project-copy'
-relay run office --python ./report.py --upload -- arg1
-relay pull 'office:~/project-copy/report.csv' ./report.csv
-relay patch office '~/project/main.py' --from fix.diff --revision SHA256_FROM_STAT
-```
-
-Use `relay --help` and `relay <command> --help` for the complete interface, including mkdir, touch, mv, rm, and edit. Set EDITOR to a single executable for edit. Check revisions before writing. Concurrent filesystem changes can still race the revision check. Transfers stage and verify SHA-256 before committing. File replacement requires `--overwrite`. Directory destinations must be new. Metadata and executable bits are not transferred. Links and special files are unsupported.
-
-Scripts require the interpreter on the target. Python uses python3 on Unix and python on Windows. Node, Bash and PowerShell have dedicated flags. Both modes verify bytes in temporary storage. Default execution feeds the script to interpreter stdin. With `--upload`, Relay runs a temporary file with the appropriate extension. For sibling imports, push the entire project and execute its entry point with `exec`. Shell mode uses /bin/sh or Windows PowerShell. Prefer argument vectors.
-
-## One-way sync
-
-```sh
-relay sync ./app 'office:~/app' --dry-run
-relay sync ./app 'office:~/app'
-relay sync ./app 'office:~/app' --watch
-```
-
-The destination parent must exist. Use absolute destinations for local sync and grant-relative paths for restricted devices. Sync checks revisions before replacing previously synchronized files, refuses unrelated destination changes and never mirrors deletions. The first pass accepts identical files. Conflicts stop the run. Inspect both copies and reconcile manually before retrying. Each file commits independently. A failed pass can leave earlier files updated. Watch polls every two seconds after the previous pass finishes. For remote devices each metadata check opens a connection, so start with small projects.
-
-Review the dry run for secrets. Common VCS, dependency and cache directories, .env variants, several credentials files and private key extensions are skipped. This heuristic cannot identify arbitrary credentials. Symlinks and special files stop the operation. Use trusted source and destination trees without concurrent path manipulation. File metadata is not mirrored. Restricted devices require durable grants for multi-request workflows.
 
 ## Restricted files and sandboxed computation
 

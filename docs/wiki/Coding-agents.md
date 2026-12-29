@@ -1,37 +1,70 @@
 # Coding agents
 
-## Connect your agent
+Keep your coding agent on your usual computer. Relay uses the Model Context Protocol (MCP) to give it tools for working on another machine in the same chat.
 
-After pairing, select **Connect to AI agent (MCP)**. Choose Codex, Claude Code, Antigravity, Antigravity IDE, Command Code, Cursor or generic stdio. Select tools, enter the local workspace and review the changes. Saving writes one profile per client. Generic mode prints the client configuration for you to install. Restart the client to refresh its tool list.
+## Connect your first agent
 
-Replace `DEVICE` with the alias shown by `relay devices`. The first setup command previews the change.
+1. [Pair the computers](Getting-started.md) and keep **Serve** running on the other computer.
+2. On the computer running your agent, open `relay` and choose **Connect → your saved device → Connect to AI agent (MCP)**.
+3. Choose Codex, Claude Code, Antigravity, Antigravity IDE, Command Code or Cursor. For another client that supports MCP over standard input and output, choose **generic**.
+4. Choose **Coding** for the example below. Enter the path to your **local** project folder. Press Enter to accept the displayed folder if it’s correct.
+5. Review the device, tools and configuration changes. Choose **Save and verify**, copy the printed configuration into your client if you chose **generic**, then restart your agent so it loads the tools.
+
+For a Windows receiver, try this in your agent chat.
+
+> Use Relay to list my machines. Inspect the Windows PC, then run hostname.exe on it and show me the exact output. Don’t run it locally.
+
+You should see the Windows computer name in the same chat. On macOS or Linux use `hostname` instead.
+
+## Choose what the agent can do
+
+| Access | Tools available |
+| --- | --- |
+| Inspect (default) | List and inspect the selected machine. |
+| Coding | Also run commands and scripts, read and edit files, and transfer files. |
+| All | All Relay tools, including background jobs, interactive terminals and port forwarding. |
+
+**Coding and All can run commands with the receiving account’s permissions.** The workspace limits local transfers. It neither copies your project nor confines remote commands to a folder. [Send project files](Files-and-scripts.md) before testing local changes.
+
+## If the agent can’t find the PC
+
+Run these checks in a new terminal on the computer running the agent.
+
+1. Run `relay devices --probe`. If the PC is missing, check [the connection](Connection-options.md) first. Use the exact saved alias wherever you see `DEVICE`.
+2. Run `relay mcp status`. Check the client, profile, workspace and selected device. The menu configures one pairing per client. SSH destinations require a manual profile.
+3. Ask the agent to call `list_machines` and `inspect_machine`. If the tools are missing, restart the client and check that its Relay server is enabled. If inspection works but `execute_command` is missing, repeat setup with **Coding**.
+4. After pairing again, especially for a new administrator session, review and save the new device in setup and restart the agent. The old profile stays tied to the previous pairing.
+
+## Optional Codex setup by command line
+
+From your local project directory, preview the change first.
 
 ```sh
-relay mcp status --json
 relay mcp setup --client codex --device DEVICE --access coding
+```
+
+If it looks right, save it and test Relay independently of the Codex app.
+
+```sh
 relay mcp setup --client codex --device DEVICE --access coding --apply
 relay mcp check --profile agent-codex --device DEVICE
 ```
 
-Use `--workspace PATH` to change the default workspace from the current directory. Access defaults to `inspect`. The `coding` preset adds scripts, commands and common file tools. The `all` preset includes sessions and forwarding. Commands have the receiver account's full permissions.
+Use `--workspace PATH` to select another local folder. Replacing an existing setup requires `--replace --apply` after review. To undo the last setup, run `relay mcp undo --client codex` before editing either file. Keep backups private because they can contain other client secrets.
 
-Setup checks the generated server over stdio, discovers tools and inspects the approved target. This verifies the Relay server independently of whether your AI client has reloaded. Ask the agent to call `list_machines` and then `inspect_machine` to verify the client connection. Use `relay mcp status --probe` for an optional network check.
+<details>
+<summary>Advanced setup for SSH, multiple devices or custom client paths</summary>
 
-Generated profiles pin a specific pairing. After an administrator restart, pair again and explicitly select the new device. CLI replacements require `--replace --apply`. An existing MCP process rejects a changed profile until restarted. Use `relay mcp undo --client codex` to restore the last setup if both files are unchanged. Each backup can include other client secrets. Protect the Relay state directory. The setup editor expects standard JSON or Codex TOML. For custom client locations use generic mode.
-
-### Manual profiles
-
-Run `relay mcp` over stdio for local-only operation from the current workspace. To expose remote machines, register them first and create a profile in the controller's Relay state directory. Run `relay devices` once to create the private state directory, then create its `profiles` subdirectory. Use the appropriate path for the `coding` profile.
+Run `relay mcp` over stdio for local-only operation from the current workspace. To expose remote machines, register them first and create a profile in the controller's Relay state directory. Run `relay devices` once to create the private state directory, then create its `profiles` subdirectory. Use the appropriate path for the `coding` profile. Replace `DEVICE` with a registered alias and use an existing absolute local workspace. This example allows inspection only. Omitting `tools` allows all tools.
 
 - macOS — `~/Library/Application Support/relay/profiles/coding.toml`
 - Linux — `~/.config/relay/profiles/coding.toml` unless XDG_CONFIG_HOME is set
 - Windows — `%APPDATA%\relay\profiles\coding.toml`
 
 ```toml
-devices = ["office"]
+devices = ["DEVICE"]
 workspace = "/absolute/path/to/project"
-# Optional tool allowlist. Omit this key to expose all 28 tools.
-# tools = ["list_machines", "inspect_machine", "list_directory", "read_file"]
+tools = ["list_machines", "inspect_machine"]
 ```
 
 Use the following Codex configuration, substituting the absolute executable path if the client cannot find Relay.
@@ -48,8 +81,8 @@ Clients with an MCP server map can use this equivalent configuration.
 {"mcpServers":{"relay":{"command":"relay","args":["mcp","--profile","coding"]}}}
 ```
 
-Start with `list_machines`, then `inspect_machine`. Use `start_process` and `read_output` for long-running commands. For an interactive shell, use `create_session`, `attach_session`, then `send_input` with the returned lease and a carriage return to submit a command. `detach_session` releases control. Use the same session ID throughout. Stop via `stop_session`. The complete tool definitions are in [src/mcp.rs](https://github.com/rajatsinghten/relay/blob/main/src/mcp.rs).
+For multiple machines, list each alias in `devices`. This manual example follows the alias if it’s reassigned. Generated profiles also check that the pairing hasn’t changed. Use a separate profile for each agent. See the [tool definitions](https://github.com/rajatsinghten/relay/blob/main/src/mcp.rs) for the exact names and arguments.
 
-Use a separate profile per agent. Each MCP server owns its leases and forwards. Profiles filter devices and tools, and restrict explicit controller-side transfers to the workspace. They do **not** isolate the target filesystem, distinguish trusted OS users, or sandbox commands. Any tool with shell access can exercise the account's other privileges. Manual approval is per request, including MCP polls. A viewer is approved for its whole connection. Avoid granting access to untrusted agents. Shell output can include secrets or untrusted instructions.
+</details>
 
-[Back to the Relay wiki](Home.md)
+[Terminals and jobs](Terminals-and-jobs.md) · [Wiki home](Home.md)
