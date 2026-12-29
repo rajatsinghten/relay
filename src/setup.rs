@@ -2,7 +2,7 @@
 use super::*;
 
 #[cfg(windows)]
-fn powershell() -> Command {
+pub(crate) fn powershell() -> Command {
     let mut cmd = Command::new(
         PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
             .join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),

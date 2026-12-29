@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
+mod admin;
+mod anywhere;
 mod extensions;
 mod files;
 mod forward;
@@ -170,14 +172,20 @@ enum Cmd {
         name: String,
     },
     Devices,
-    /// Pair by IPv4 address. Enter the one-time code when prompted.
+    /// Paste an Anywhere code at the prompt, or supply the LAN address.
     Pair {
-        address: String,
+        address: Option<String>,
     },
     /// Allow full-account requests from paired devices until stopped.
     Receive {
         #[arg(long)]
         loopback: bool,
+        /// Connect across networks via Iroh discovery and encrypted relays.
+        #[arg(long, conflicts_with = "loopback")]
+        anywhere: bool,
+        /// Request a separate elevated session with fresh pairing.
+        #[arg(long, conflicts_with = "loopback")]
+        admin: bool,
     },
     /// Authenticate once via OpenSSH for CLI and MCP (macOS/Linux).
     Login {
@@ -401,6 +409,9 @@ struct Request {
     manifest: Vec<files::Entry>,
 }
 fn home() -> Result<PathBuf> {
+    if let Some(dir) = admin::SESSION.get() {
+        return Ok(dir.clone());
+    }
     let p = std::env::var_os("RELAY_HOME")
         .map(PathBuf::from)
         .or_else(|| dirs::config_dir().map(|d| d.join("relay")))
@@ -554,9 +565,13 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
         Bridge { stdio: true } => return transport::bridge(),
         Bridge { .. } => bail!("Expected --stdio"),
         Pair { address } => {
-            return Ok(json!({"device":pair::ask(Some(address))?,"connected":true}));
+            return Ok(json!({"device":pair::ask(address)?,"connected":true}));
         }
-        Receive { loopback } => return pair::receive(loopback),
+        Receive {
+            loopback,
+            anywhere,
+            admin,
+        } => return admin::receive(loopback, anywhere, admin),
         Devices => return Ok(json!({"local":true,"profiles":profiles()?})),
         Add { name, ssh } => return profile(name, Some(ssh)),
         Remove { name } => return profile(name, None),

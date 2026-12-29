@@ -70,7 +70,7 @@ pub fn bridge() -> Result<Value> {
 pub fn serve(auto: bool) -> Result<Value> {
     serve_with(auto, None)
 }
-pub fn serve_with(auto: bool, network: Option<std::net::TcpListener>) -> Result<Value> {
+pub fn serve_with(auto: bool, network: Option<pair::Listener>) -> Result<Value> {
     ensure!(
         auto || io::stdin().is_terminal(),
         "Interactive terminal required for approval"

@@ -1,6 +1,6 @@
 [package]
 name = "relay-terminal"
-version = "1.0.0-preview.5"
+version = "1.0.0-preview.6"
 edition = "2024"
 publish = false
 
@@ -28,7 +28,7 @@ portable-pty = "0.9"
 wasmi = { version="2", default-features=false,features=["std","validate","stable","portable-dispatch"] }
 
 rmcp = {version="1",features=["transport-io"]}
-tokio = {version="1",features=["rt-multi-thread","macros"]}
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "time", "sync"] }
 uuid = {version="1",features=["v4","serde"]}
 crossterm = "0.29"
 ctrlc = "3"
@@ -37,5 +37,6 @@ rusqlite = {version="0.38",features=["bundled"]}
 snow = "0.10"
 spake2 = "0.4"
 local-ip-address = "0.6"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

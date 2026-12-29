@@ -1,6 +1,6 @@
 # Relay
 
-Relay lets you run commands, edit files, and share live terminals across computers from one CLI or coding agent. Use IP and code pairing on a trusted local network, an existing SSH destination, or local IPC on the same computer. Direct connections require no Relay account or hosted service.
+Relay lets you run commands, edit files, and share live terminals across computers from one CLI or coding agent. Choose Anywhere for different networks, Local network for direct LAN pairing, SSH for existing servers, or local IPC on one machine. No Relay account is required.
 
 **Choose the access level before connecting.** The quick start uses the receiver’s full user account. For read-only or folder access, use the [restricted Linux receiver](SECURITY.md) with a dedicated SSH identity. An MCP profile controls which tools an agent sees. It cannot limit the operating system permissions of a shell.
 
@@ -16,17 +16,30 @@ Relay lets you run commands, edit files, and share live terminals across compute
 
 ## Pair two computers
 
-Use preview.5 on both computers. You need a reachable private IPv4 address. No SSH account, Windows password or cloud service is needed for pairing.
+Use preview.6 on both computers. Neither pairing mode requires OpenSSH or a Windows login password.
 
-1. On the receiving PC run **relay → Serve → Start pairing**. Confirm Windows network permission if prompted. Leave the window open. It shows an IP address and a 10-digit one-time code.
-2. On the controller run **relay → Connect → Pair new PC**. Enter the address and code. Relay checks connectivity with a remote inspection, saves a device such as `pc-192-168-1-8` and offers **Open shell**. Use that name for CLI and MCP profiles. Previous SSH profiles remain separate.
-3. Next time start **Serve** on the receiver and select the saved device under **Connect**. Reopening the app while serving shows receiver status. In the original receiver type **P** then Enter for another code, **R** then Enter to revoke all pairings and stop, or **Ctrl+C** to stop while keeping pairings.
+1. On the receiving PC open **Relay → Serve → Standard user**. Select a network mode below. Keep the receiver window open.
+2. On the controller open **Relay → Connect → Pair new PC**. Paste the complete code for Anywhere, or enter the LAN address followed by the short code for Local network. Relay verifies the connection, saves the device and offers **Open shell**.
+3. To reconnect, start the same receiver mode and select the saved device under **Connect**. Use its name in CLI commands and MCP profiles. Existing LAN and SSH entries stay separate.
 
-**A code grants full account access.** Share it privately with a trusted controller only. It expires after five minutes, one use or five attempts. Paired devices can run commands, change files and forward ports without prompts whenever pairing mode is running. The same account’s local Relay endpoint also auto-approves. This preview uses SPAKE2 and Noise and has not been independently audited. Use the restricted Linux setup for limited access.
+| Mode | What to share privately | Connection |
+| --- | --- | --- |
+| **Anywhere** | One 68-character code beginning with `R6-` | Uses Iroh public discovery and encrypted forwarding, attempts a direct path when available. Both computers need internet access. |
+| **Local network** | Private IPv4 address and 10 digits | Direct TCP 47821 on your subnet. No public service. Pair again if the address changes. |
 
-Windows requests permission to allow the running executable on TCP 47821 from the local subnet on all network profiles, including Public Wi-Fi. The rule persists after exit. The listener stops with Relay. Check guest isolation, VPN routing and firewall policy if the controller cannot connect. The receiver displays its local address. Only the controller can verify end-to-end connectivity. Pair again if the IP changes. Use the SSH workflow for other networks with existing routing.
+**Anyone with the code can take control of the receiving account.** Codes expire after five minutes, one use or five attempts. In the receiver window press **P** then Enter to replace a code, **R** then Enter to revoke all controllers for the active mode and stop, or **Ctrl+C** to stop. Standard pairings survive restarts. The standard local IPC endpoint also auto-approves while serving. Removing the controller alias alone does not revoke receiver trust.
 
-Optional CLI equivalents are `relay receive` on the receiver and `relay pair 192.168.1.8` on the controller. Enter the code at the prompt. Use `relay remove pc-192-168-1-8` to forget the local credential. Revoke trust separately on the receiver.
+### Administrator sessions
+
+On the receiver choose **Serve → Administrator**, select the network, approve Windows UAC or the macOS/Linux sudo prompt and choose **Start administrator session** in the elevated terminal. Always include the `ADMIN-` prefix when pairing. Only controllers paired in this session get elevated access. Stop the receiver to discard its trust and pair again next time. Remove stale `admin-` entries with `relay remove NAME`. Stopping Relay cannot undo commands or guarantee child processes have stopped.
+
+### Network details
+
+Anywhere publishes an endpoint identity and routing information through Iroh's public infrastructure. Connections may be blocked by network policy or service outages. No router configuration or inbound LAN firewall rule is required for Anywhere. Relay authenticates the controller separately with SPAKE2 and Noise. See [security and trust boundaries](SECURITY.md).
+
+Local network on Windows requests permission to allow Relay on TCP 47821 from the local subnet for all network profiles, including Public Wi-Fi. The rule persists after exit. Check guest isolation and firewall policy if the controller cannot connect.
+
+CLI equivalents are `relay receive --anywhere` and `relay pair` for Anywhere, or `relay receive` and `relay pair 192.168.1.8` for LAN. Add `--admin` to the receiver for an elevated session. Paste codes at the prompt to keep secrets out of shell history.
 
 ## Install Relay and optional OpenSSH
 
@@ -263,13 +276,16 @@ Relay registers a LaunchAgent on macOS, a systemd user service on Linux, or a sc
 
 ## Release packages and tests
 
-GitHub Actions produces a standalone binary, a platform-specific npm tarball, and SHA256SUMS for each passing native runner. Download the artifact for your OS and CPU. Verify the checksum before installing. On Unix, restore executable permissions with `chmod +x relay` if needed. Install the tarball with `npm install -g --foreground-scripts ./FILE.tgz`. These private builds are unsigned and unpublished. The npm launcher requires Node 18 or newer. The native CLI has no Node dependency.
+GitHub Actions produces a standalone binary, a platform-specific npm tarball, and SHA256SUMS for each passing native runner. Download the artifact for your OS and CPU. Verify the checksum before installing. On Unix, restore executable permissions with `chmod +x relay` if needed. Install the tarball with `npm install -g --foreground-scripts ./FILE.tgz`. Native previews are unsigned. The npm tarballs are not published to the registry. The npm launcher requires Node 18 or newer. The native CLI has no Node dependency.
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
+python3 tests/pair.py target/debug/relay
+python3 tests/anywhere.py target/debug/relay  # opt-in, uses public Iroh services
+RELAY_RELAY_ONLY=1 python3 tests/anywhere.py target/debug/relay  # disable direct paths
 python3 tests/preview.py target/debug/relay
 python3 tests/extensions.py target/debug/relay
 python3 tests/dashboard.py target/debug/relay  # Unix

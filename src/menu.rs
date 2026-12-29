@@ -109,7 +109,10 @@ fn device() -> Result<Option<String>> {
         .count();
     rows.insert(
         n,
-        ("Pair new PC", "Enter only the IP address and Relay code"),
+        (
+            "Pair new PC",
+            "Paste an Anywhere code or enter a LAN address",
+        ),
     );
     rows.push((
         "Add device via SSH",
@@ -219,10 +222,10 @@ pub fn run() -> Result<()> {
                     if active {
                         status.as_str()
                     } else {
-                        "Show IP address and one-time Relay code"
+                        "Local network or Anywhere · standard or admin"
                     },
                 ),
-                ("Connect", "Use a saved device or pair by IP and code"),
+                ("Connect", "Saved devices or one-time pairing"),
                 ("Dashboard", "Browse devices, processes and terminals"),
                 (
                     "Set up SSH",
@@ -239,18 +242,36 @@ pub fn run() -> Result<()> {
                     ));
                     continue;
                 }
-                if choose(
-                    "Full account access · LAN port 47821 · all Wi-Fi profiles",
+                let Some(level) = choose(
+                    "Serve  /  Access level",
+                    &[
+                        ("Standard user", "Full access to your current user account"),
+                        (
+                            "Administrator",
+                            "Request elevation and require a new pairing",
+                        ),
+                    ],
+                )?
+                else {
+                    continue;
+                };
+                let Some(network) = choose(
+                    "Serve  /  Code holders can run commands without prompts",
                     &[
                         (
-                            "Start pairing",
-                            "Trust code holders to run commands without prompts until stopped",
+                            "Local network",
+                            "LAN address + code · TCP 47821 on your subnet",
                         ),
-                        ("Cancel", "Keep this PC offline"),
+                        (
+                            "Anywhere",
+                            "One code · Iroh discovery and encrypted relay fallback",
+                        ),
                     ],
-                )? == Some(0)
-                    && let Err(e) = pair::receive(false)
-                {
+                )?
+                else {
+                    continue;
+                };
+                if let Err(e) = admin::receive(false, network == 1, level == 1) {
                     pause(&format!("Could not start receiver. {e:#}"))
                 }
             }
