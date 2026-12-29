@@ -41,7 +41,7 @@ Anywhere publishes an endpoint identity and routing information through Iroh's p
 
 Local network on Windows requests permission to allow Relay on TCP 47821 from the local subnet for all network profiles, including Public Wi-Fi. The rule persists after exit. Check guest isolation and firewall policy if the controller cannot connect.
 
-CLI equivalents are `relay receive --anywhere` and `relay pair` for Anywhere, or `relay receive` and `relay pair 192.168.1.8` for LAN. Add `--admin` to the receiver for an elevated session. Paste codes at the prompt to keep secrets out of shell history.
+CLI equivalents are `relay receive --anywhere` and `relay pair` for Anywhere, or `relay receive` and `relay pair RECEIVER_IP` for LAN. Add `--admin` to the receiver for an elevated session. Paste codes at the prompt to keep secrets out of shell history.
 
 ## Install Relay and optional OpenSSH
 
@@ -256,13 +256,13 @@ Open http://127.0.0.1:5173 on the controller. Relay binds IPv4 loopback and uses
 
 After pairing, select **Connect to AI agent (MCP)**. Choose Codex, Claude Code, Antigravity, Antigravity IDE, Command Code, Cursor or generic stdio. Select tools, enter the local workspace and review the changes. Saving writes one profile per client. Generic mode prints the client configuration for you to install. Restart the client to refresh its tool list.
 
-The equivalent CLI flow uses the device alias from `relay devices`. The first setup command previews the change.
+Replace `DEVICE` with the alias shown by `relay devices`. The first setup command previews the change.
 
 ```sh
 relay mcp status --json
-relay mcp setup --client codex --device pc-192-168-1-8 --access coding
-relay mcp setup --client codex --device pc-192-168-1-8 --access coding --apply
-relay mcp check --profile agent-codex --device pc-192-168-1-8
+relay mcp setup --client codex --device DEVICE --access coding
+relay mcp setup --client codex --device DEVICE --access coding --apply
+relay mcp check --profile agent-codex --device DEVICE
 ```
 
 Use `--workspace PATH` to change the default workspace from the current directory. Access defaults to `inspect`. The `coding` preset adds scripts, commands and common file tools. The `all` preset includes sessions and forwarding. Commands have the receiver account's full permissions.
