@@ -1,67 +1,60 @@
 # Terminals and jobs
 
-Use a **shell** when you want to type commands. Use a **background job** when you want to start a build and check its output later. Both can survive a disconnect. Keep the receiving computer awake and **Serve** running.
+Use a **shell** when you want to type interactively. Use a **background job** for builds or servers whose output you want to check later. Both stay alive if you detach while the receiver remains open.
 
-## Leave a shell and come back
+## Open, detach, and resume a shell
 
-1. On your Mac, open `relay` and choose **Connect → your saved Windows PC → Open shell**.
-2. At the Windows prompt run `hostname.exe`. You should see the PC’s name.
-3. Press **Ctrl+]** in that same terminal to detach. Leave the Serve window on Windows alone.
-4. Under the same device, choose **Resume shell** and select the running shell. You’re back in the same session. Type `exit` when you’re ready to end it.
+1. Open `relay` and choose **Connect → your device → Open shell**.
+2. Press `Ctrl+]` to detach without closing the shell.
+3. Choose **Resume shell** later to jump right back in. Type `exit` when you are finished.
 
-## Start a background job
-
-Run `relay devices` in a new terminal on the controller. Replace `DEVICE` with the saved alias. This example runs from a Mac and uses PowerShell on Windows. It prints a message, waits ten seconds and prints another.
-
-```sh
-relay run DEVICE --background -- powershell.exe -NoProfile -Command 'Write-Output started; Start-Sleep 10; Write-Output finished'
-```
-
-Save the returned job ID. You can close this terminal, open another on the controller and check the output. Replace `JOB_ID` with that ID.
-
-```sh
-relay ps DEVICE
-relay logs DEVICE JOB_ID --follow
-```
-
-Look for `started` and `finished`. For a real build, substitute the build program and arguments after `--` and set the remote working directory with `--cwd` before `--`. To stop a running job, use `relay stop DEVICE JOB_ID`.
-
-## Preview a remote server locally
-
-If a development server is already listening on port 5173 on the receiver, run this on the controller and keep the command open.
-
-```sh
-relay forward DEVICE 5173 --local-port 5173
-```
-
-Open http://127.0.0.1:5173 on the controller. Relay listens on the controller’s loopback interface and carries traffic through the encrypted Iroh connection. Choose local port 0 for an available port. Ctrl+C closes the CLI listener. For `local`, choose a different local port. A successful bind does not prove the remote app is ready. Other local users may also access the listener.
-
-## Manage named terminals from the CLI
-
-Create a new shell named `app` on the receiver and connect to it from the controller.
+From the CLI:
 
 ```sh
 relay session create DEVICE --name app
 relay sessions DEVICE
 relay attach DEVICE:app
+relay session stop DEVICE app
 ```
 
-Detach with **Ctrl+]** and use the same attach command to return. To end it from the controller, run `relay session stop DEVICE app`.
+- **Ctrl+]** detaches.
+- **Typing** takes control from an agent writer lease and pauses automated input.
+- **Ctrl+G** resumes agent access.
 
-On the receiver, open a second terminal and watch with `relay attach local:app` or create a visible shell from your project with `relay share --name demo`. Share starts a new managed shell in that directory using the receiver environment. It cannot adopt a shell already running in another program. Only attach to trusted devices because viewers render raw terminal output.
+## Background jobs
 
-- **Ctrl+]** detaches without stopping the shell. Reattach by ID or name, optionally with `--cursor`.
-- **Typing** revokes the agent writer lease and pauses automated input. Commands already running continue. Ctrl+C sends an interrupt through the terminal.
-- **Ctrl+G** resumes access. Agents must acquire a new lease. A lease expires after 30 seconds without input. Acknowledged input means delivery to the shell, not successful command execution.
+```sh
+relay run DEVICE --background -- python -m http.server 8000
+relay ps DEVICE
+relay logs DEVICE JOB_ID --follow
+relay stop DEVICE JOB_ID
+```
 
-## Dashboard and tmux
+## Loopback port forwarding
 
-Run `relay dashboard DEVICE` for the registered device inventory, remote jobs, and remote terminals. Use Tab or arrow keys to navigate, d for details, r to refresh and q to quit.
+If a web server is running on port `5173` on the remote computer, forward it to your local loopback interface:
 
-On a Linux receiver with tmux installed, `relay tmux list DEVICE` and `relay tmux capture DEVICE '%0'` inspect the default tmux server. Existing third-party panes support read-only snapshots because Relay cannot mediate input from their other clients. For interactive control, `relay tmux create DEVICE --name review` starts a new isolated tmux server inside a managed PTY. Use `relay attach DEVICE:review` and the normal session commands. Detach using Ctrl+] to keep the managed session active. Stopping the managed client also shuts down its private tmux server.
+```sh
+relay forward DEVICE 5173 --local-port 5173
+```
 
-## Output history
+Open `http://127.0.0.1:5173` locally. Pass `--local-port 0` to pick any free local port. Press `Ctrl+C` to close the forward.
 
-With `relay logs DEVICE JOB_ID --json`, output pages include `next_cursor` (a byte offset), `gap`, `more`, and the job state. Use the last cursor to reconnect. History retains up to 4 MiB or 32,768 chunks per job, with 64 KiB pages. Segments mark stdout and stderr in observation order. PTYs have one combined stream. Completed sessions retain output and reserve their names for approximately 15 minutes. At most 256 live and retained jobs share a receiver. Running jobs at receiver restart appear as lost in SQLite metadata. Stop them before stopping the receiver. Stop requests are asynchronous and process-tree cleanup is best effort.
+## Dashboard
+
+Run `relay dashboard` (or open **Dashboard** from the menu) to browse **Devices**, **Jobs**, and **Terminals**.
+
+- `↑` / `↓` (or `j` / `k`) selects a row.
+- `Enter` opens the selected device menu, job output, or terminal session.
+- `Tab` (or `←` / `→`) switches tabs.
+- `d` toggles raw JSON details.
+- `r` refreshes.
+- `Esc` / `q` goes back.
+
+On Linux with `tmux` installed, `relay tmux list DEVICE`, `relay tmux capture DEVICE '%0'`, and `relay tmux create DEVICE --name review` inspect existing panes or start an isolated managed tmux session.
+
+## Output retention
+
+Output history keeps up to 4 MiB or 32,768 chunks per job, served in 64 KiB pages. Finished sessions stay readable for about 15 minutes. Up to 256 live and retained jobs share a receiver.
 
 [Back to the Relay wiki](Home.md)

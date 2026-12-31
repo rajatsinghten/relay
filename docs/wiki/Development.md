@@ -1,30 +1,45 @@
-# Development and testing
+# Development
 
-This page is for people changing Relay itself. To use a prebuilt app, follow [Getting started](Getting-started.md).
+This page explains how Relay is put together in plain language, and how to build and test it.
 
-## Build and run a local check
+## How Relay works (in plain English)
 
-Install stable Rust with Cargo. For the commands below, open a macOS or Linux terminal in the repository root. On Windows use `.\target\debug\relay.exe` for the debug executable.
+There are only two parts:
 
-In the first terminal, build Relay and start a receiver that asks before it runs anything.
+1. **The receiver** (runs when you pick **Serve** / `relay receive`). It listens for encrypted connections over Iroh, verifies paired devices, runs requested commands/file operations, and keeps track of running shells and jobs.
+2. **The controller** (your CLI, the interactive `relay.` menu, or `relay mcp`). It opens an encrypted connection to a paired device, sends one JSON request, and prints or returns the response.
 
-```sh
-cargo build --locked
-./target/debug/relay serve
-```
+Your coding agent never connects to the remote machine directly. It talks to `relay mcp` on your own computer over standard input/output (stdio). `relay mcp` forwards each allowed tool call to the remote machine over the encrypted Iroh tunnel, and hands the output back to your agent.
 
-In a second terminal in the same directory, use the same binary. The special name `local` selects the receiver on this computer.
+### Connection and framing
 
-```sh
-./target/debug/relay doctor local
-./target/debug/relay exec local -- whoami
-```
+- **Pairing:** The receiver generates a one-time `R6-` code containing its public Iroh endpoint ID and a random 16-byte secret. Both sides run **SPAKE2** using the code, exchange a fresh 32-byte device key, and save it in Relay's `0700` state folder.
+- **Every request after pairing:** Iroh opens a QUIC / TLS 1.3 stream (direct peer-to-peer when possible, or through blind encrypted relays). Inside that stream, Relay runs **Noise (`NNpsk0_25519_ChaChaPoly_BLAKE2s`)** with the saved device key, checks the protocol version (`VERSION = 2`), and sends length-prefixed UTF-8 JSON frames (1 MiB frame limit, 64 KiB chunks for file transfers).
+- **Same machine:** Commands targeting `local` (such as `relay share` or offline tests) talk directly to a Unix domain socket on macOS/Linux or a named pipe on Windows.
 
-Approve each request with `yes` in the first terminal. Check the machine details and account name in the second. Press Ctrl+C in the first terminal to stop the receiver before running the tests.
+### Code map
 
-## Run the checks
+| File | What it does |
+| --- | --- |
+| `src/main.rs` | CLI commands and startup |
+| `src/menu.rs` | Interactive `relay.` TUI, spinner, prompts, error/end pages |
+| `src/pair.rs` | Pairing codes, custom aliases, SPAKE2, Noise, key storage |
+| `src/anywhere.rs` | Iroh endpoint setup and stream bridge |
+| `src/admin.rs` | Local elevation (`sudo` / UAC) and memory-only admin trust |
+| `src/transport.rs` | JSON protocol framing, local IPC, and request routing |
+| `src/worker.rs`, `src/runtime.rs` | Running commands, scripts, and finding interpreters |
+| `src/files.rs`, `src/sync.rs` | File reads, patches, transfers, and one-way sync |
+| `src/jobs.rs`, `src/terminal.rs` | Background jobs, PTY sharing, writer leases, replay buffers |
+| `src/forward.rs` | Loopback port forwarding |
+| `src/extensions.rs` | Interactive Dashboard and Linux `tmux` support |
+| `src/mcp.rs`, `src/onboarding.rs` | MCP server tools and agent config setup/undo |
+| `src/inventory.rs` | Saved device metadata cache and `--probe` checks |
+| `src/sandbox.rs` | Import-free WebAssembly runner (Wasmi) |
+| `src/setup.rs` | Windows-only PowerShell helper and per-user installer |
 
-Start with formatting, linting and Rust tests. The Python integration tests use the debug build above. Use Python 3 and follow the platform notes in [the CI workflow](https://github.com/rajatsinghten/relay/blob/main/.github/workflows/ci.yml).
+## Build and test locally
+
+Requires stable Rust and Python 3.
 
 ```sh
 cargo fmt --check
@@ -33,24 +48,30 @@ cargo test --locked
 cargo build --locked
 python3 tests/preview.py target/debug/relay
 python3 tests/extensions.py target/debug/relay
-python3 tests/menu.py target/debug/relay       # Unix
-python3 tests/dashboard.py target/debug/relay  # Unix
-python3 tests/takeover.py target/debug/relay  # Unix
+python3 tests/menu.py target/debug/relay       # macOS/Linux
+python3 tests/dashboard.py target/debug/relay  # macOS/Linux
+python3 tests/takeover.py target/debug/relay   # macOS/Linux
 ```
 
-## Optional network tests
-
-Run these separately to exercise Anywhere pairing, MCP setup, and forwarding using public Iroh services. The second run forces the relay path.
+To test a local-only receiver without internet:
 
 ```sh
-python3 tests/anywhere.py target/debug/relay  # opt-in, uses public Iroh services
-python3 tests/polish.py target/debug/relay    # opt-in, uses public Iroh services
-RELAY_RELAY_ONLY=1 python3 tests/anywhere.py target/debug/relay  # disable direct paths
+./target/debug/relay serve --auto              # terminal 1
+./target/debug/relay doctor local              # terminal 2
+./target/debug/relay exec local -- whoami      # terminal 2
+```
+
+Optional internet tests using public Iroh services:
+
+```sh
+python3 tests/anywhere.py target/debug/relay
+python3 tests/polish.py target/debug/relay
+RELAY_RELAY_ONLY=1 python3 tests/anywhere.py target/debug/relay
 ```
 
 ## Build release packages
 
-Use Node 18 or later for the npm launcher. The native app runs without Node. For packaging requirements and platform-specific setup tests, follow the CI workflow linked above.
+Requires Node 18 or later (the native `relay` binary itself does not need Node):
 
 ```sh
 cargo build --locked --release
@@ -58,22 +79,12 @@ node packages/npm/pack.mjs
 node packages/npm/test.mjs
 ```
 
-Preview downloads are unsigned. Check the release checksums before installing. The platform-specific npm tarball can be installed with `npm install -g --foreground-scripts ./FILE.tgz`, replacing `FILE.tgz` with its path.
-
-## Platform coverage
-
-| Feature | Target scope |
-| --- | --- |
-| Trusted receiver, Iroh Anywhere, CLI, MCP, sync, compute sandbox | macOS, Windows and Linux native builds |
-| Managed tmux and existing pane inspection | Linux with tmux installed |
-| Terminal takeover and dashboard UI tests | macOS and Linux |
-
 ## Operating limits
 
-- Use `--json` for automation. Foreground output is collected in temporary files and returned at completion with 64 KiB per stream. Large outputs can exhaust temporary disk space. Use pull for binary data. Terminal output is untrusted.
-- Foreground timeout defaults to 120 seconds and returns 124. Descendants may survive termination. Trusted receiver prompts have no deadline. Restricted approval requests expire after 60 seconds. Disconnected commands may finish without a retrievable result. Check effects before retrying.
-- Search pages contain up to 100 paths. Pass the returned cursor with `--cursor`. Grep is a literal UTF-8 search up to 4 MiB per file. Cat reads up to 128 KiB. Transfers use 64 KiB chunks and a 1 MiB manifest frame limit with at most 3,000 entries.
-- State lives under the platform config directory in `relay`, or a dedicated private directory set by RELAY_HOME. Use a short path for Unix sockets. The receiver and bridge need the same location. Audit metadata is appended to audit.jsonl without automatic rotation.
-- Protocol 2 requires matching builds on controller and target. See [SECURITY.md](https://github.com/rajatsinghten/relay/blob/main/SECURITY.md) for access controls and deployment requirements.
+- Foreground output is capped at 64 KiB per stream (use `pull` for binary files or large logs).
+- Default command timeout is 120 seconds (exit code `124`).
+- Search returns up to 100 paths per page; `grep` checks UTF-8 files up to 4 MiB; `cat` reads up to 128 KiB.
+- State lives in Relay's private `0700` config folder (or `RELAY_HOME`). `audit.jsonl` records metadata only and does not auto-rotate.
+- Both machines must run the same protocol version (`VERSION = 2`).
 
 [Back to the Relay wiki](Home.md)

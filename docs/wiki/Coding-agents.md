@@ -1,88 +1,50 @@
 # Coding agents
 
-Keep your coding agent on your usual computer. Relay uses the Model Context Protocol (MCP) to give it tools for working on another machine in the same chat.
+Keep your coding agent on your usual computer. Relay uses local stdio MCP so your agent can run commands, read or edit files, and check tests on another machine in the same chat.
 
-## Connect your first agent
+## Set up an agent from the menu
 
-1. [Pair the computers](Getting-started.md) and keep **Serve** running on the other computer.
-2. On the computer running your agent, open `relay` and choose **Connect → your saved device → Connect to AI agent (MCP)**.
-3. Choose Codex, Claude Code, Antigravity, Antigravity IDE, Command Code or Cursor. For another client that supports MCP over standard input and output, choose **generic**.
-4. Choose **Coding** for the example below. Enter the path to your **local** project folder. Press Enter to accept the displayed folder if it’s correct.
-5. Review the device, tools and configuration changes. Choose **Save and verify**, copy the printed configuration into your client if you chose **generic**, then restart your agent so it loads the tools.
+1. Pair the two computers and keep **Serve** open on the remote machine.
+2. On your computer, run `relay` and choose **Connect → your device → Connect to AI agent (MCP)**.
+3. Pick your client: `codex`, `claude`, `antigravity`, `antigravity-legacy`, `antigravity-ide`, `commandcode`, `cursor`, or `generic`.
+4. Pick a tool preset:
+   - **Inspect** (default): list and inspect the device.
+   - **Coding**: run commands and scripts, read/edit/patch files, upload and download files.
+   - **All**: every tool, including background jobs, shared terminals, and port forwarding.
+5. Confirm your **local** workspace folder (this limits local file transfers; it does not restrict remote commands).
+6. Review the aligned **Confirm MCP setup** summary and select **Save and verify**.
+7. Restart your agent so it loads the new tool list. If the remote machine is offline during setup, Relay still saves the config and tells you to run `relay mcp check` once it comes back online.
 
-For a Windows receiver, try this in your agent chat.
+Try this prompt in your agent chat:
 
-> Use Relay to list my machines. Inspect the Windows PC, then run hostname.exe on it and show me the exact output. Don’t run it locally.
+> Use Relay to list my machines, inspect the Windows PC, and run `hostname.exe` on it.
 
-You should see the Windows computer name in the same chat. On macOS or Linux use `hostname` instead.
+## Set up from the CLI
 
-## Choose what the agent can do
-
-| Access | Tools available |
-| --- | --- |
-| Inspect (default) | List and inspect the selected machine. |
-| Coding | Also run commands and scripts, read and edit files, and transfer files. |
-| All | All Relay tools, including background jobs, interactive terminals and port forwarding. |
-
-**Coding and All can run commands with the receiving account’s permissions.** The workspace limits local transfers. It neither copies your project nor confines remote commands to a folder. [Send project files](Files-and-scripts.md) before testing local changes.
-
-## If the agent can’t find the PC
-
-Run these checks in a new terminal on the computer running the agent.
-
-1. Run `relay devices --probe`. If the PC is missing, check [the connection](Connection-options.md) first. Use the exact saved alias wherever you see `DEVICE`.
-2. Run `relay mcp status`. Check the client, profile, workspace and selected device. The menu configures one pairing per client.
-3. Ask the agent to call `list_machines` and `inspect_machine`. If the tools are missing, restart the client and check that its Relay server is enabled. If inspection works but `execute_command` is missing, repeat setup with **Coding**.
-4. After pairing again, especially for a new administrator session, review and save the new device in setup and restart the agent. The old profile stays tied to the previous pairing.
-
-## Optional Codex setup by command line
-
-From your local project directory, preview the change first.
+Preview first, then apply and verify:
 
 ```sh
-relay mcp setup --client codex --device DEVICE --access coding
+relay mcp setup --client codex --device windows-pc --access coding
+relay mcp setup --client codex --device windows-pc --access coding --apply
+relay mcp check --profile agent-codex --device windows-pc
 ```
 
-If it looks right, save it and test Relay independently of the Codex app.
+Useful extras:
+- `--workspace PATH` selects a different local folder.
+- `--replace --apply` replaces an existing Relay binding after review.
+- `relay mcp status --probe` checks saved clients, profiles, and online status.
+- `relay mcp undo --client codex` restores the previous config if neither file was changed afterward.
 
-```sh
-relay mcp setup --client codex --device DEVICE --access coding --apply
-relay mcp check --profile agent-codex --device DEVICE
-```
+## Using multiple devices
 
-Use `--workspace PATH` to select another local folder. Replacing an existing setup requires `--replace --apply` after review. To undo the last setup, run `relay mcp undo --client codex` before editing either file. Keep backups private because they can contain other client secrets.
-
-<details>
-<summary>Advanced setup for multiple devices or custom client paths</summary>
-
-Run `relay mcp` over stdio for local-only operation from the current workspace. To expose remote machines, register them first and create a profile in the controller's Relay state directory. Run `relay devices` once to create the private state directory, then create its `profiles` subdirectory. Use the appropriate path for the `coding` profile. Replace `DEVICE` with a registered alias and use an existing absolute local workspace. This example allows inspection only. Omitting `tools` allows all tools.
-
-- macOS — `~/Library/Application Support/relay/profiles/coding.toml`
-- Linux — `~/.config/relay/profiles/coding.toml` unless XDG_CONFIG_HOME is set
-- Windows — `%APPDATA%\relay\profiles\coding.toml`
+Generated profiles bind one device per client. To expose several devices to one agent, create a TOML file inside Relay's `profiles/` folder (e.g. `~/.config/relay/profiles/coding.toml` on Linux, `~/Library/Application Support/relay/profiles/coding.toml` on macOS, or `%APPDATA%\relay\profiles\coding.toml` on Windows):
 
 ```toml
-devices = ["DEVICE"]
+devices = ["windows-pc", "linux-box"]
 workspace = "/absolute/path/to/project"
-tools = ["list_machines", "inspect_machine"]
+tools = ["list_machines", "inspect_machine", "execute_command", "run_script"]
 ```
 
-Use the following Codex configuration, substituting the absolute executable path if the client cannot find Relay.
-
-```toml
-[mcp_servers.relay]
-command = "relay"
-args = ["mcp", "--profile", "coding"]
-```
-
-Clients with an MCP server map can use this equivalent configuration.
-
-```json
-{"mcpServers":{"relay":{"command":"relay","args":["mcp","--profile","coding"]}}}
-```
-
-For multiple machines, list each alias in `devices`. This manual example follows the alias if it’s reassigned. Generated profiles also check that the pairing hasn’t changed. Use a separate profile for each agent. See the [tool definitions](https://github.com/rajatsinghten/relay/blob/main/src/mcp.rs) for the exact names and arguments.
-
-</details>
+Omit `tools` to allow all tools. Point your client's MCP config at `relay mcp --profile coding`.
 
 [Terminals and jobs](Terminals-and-jobs.md) · [Wiki home](Home.md)

@@ -1,23 +1,21 @@
 # Relay wiki
 
-Relay lets you work on another computer from the terminal or coding agent you already have open — connected directly over Iroh, with no SSH setup.
+Relay lets you run commands, edit files, share terminals, and connect your coding agent to another computer without SSH setup.
 
-**[Run your first command from a Mac on a Windows PC](Getting-started.md)**
+Start here: [Getting started](Getting-started.md)
 
-Install Relay on both computers. Choose **Serve** on the computer that will run the command (the *receiver*). Choose **Connect** on the computer you’re working from (the *controller*).
+## Guides
 
-## What would you like to do?
-
-| Goal | Guide |
+| Task | Page |
 | --- | --- |
-| Pair, reconnect or stop access | [Connection options](Connection-options.md) |
-| Ask my agent to run a command | [Coding agents](Coding-agents.md) |
-| Copy a file, run a script or sync changes | [Files and scripts](Files-and-scripts.md) |
-| Keep a shell or build running and come back later | [Terminals and jobs](Terminals-and-jobs.md) |
+| Pair two machines, give them aliases, reconnect, or revoke access | [Connection options](Connection-options.md) |
+| Connect Codex, Claude Code, Antigravity, Cursor, or Command Code | [Coding agents](Coding-agents.md) |
+| Copy files, run scripts, patch code, or sync a folder | [Files and scripts](Files-and-scripts.md) |
+| Keep shells or builds running, forward ports, and use the dashboard | [Terminals and jobs](Terminals-and-jobs.md) |
+| Understand how Relay works, build from source, and run tests | [Development](Development.md) |
 
-## Go deeper
+## Links
 
-- [Technical implementation](Architecture.md) follows one test from the agent to Windows and back.
-- [Development](Development.md) explains how to build and test Relay itself.
-
-[Downloads](https://github.com/rajatsinghten/relay/releases) · [Security](https://github.com/rajatsinghten/relay/blob/main/SECURITY.md) · [Source code](https://github.com/rajatsinghten/relay)
+- [Downloads](https://github.com/rajatsinghten/relay/releases)
+- [Security](https://github.com/rajatsinghten/relay/blob/main/SECURITY.md)
+- [Source code](https://github.com/rajatsinghten/relay)

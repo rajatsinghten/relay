@@ -1,23 +1,25 @@
-# Relay security
+# Security
 
-Relay uses **Iroh Anywhere** as its sole remote transport (plus local IPC on the same computer via a Unix domain socket or Windows named pipe).
+Relay connects two computers directly over **Iroh** (or locally on the same machine with a Unix socket or Windows named pipe).
 
-## Trust model
+## How security works
 
-**Anywhere (Iroh, preview).** This mode uses Iroh's N0 discovery and blind relay infrastructure. Public endpoint IDs, routing information, traffic timing, ALPN (`relay-terminal/1`), and network addresses may be observable. Relay servers forward encrypted QUIC/TLS 1.3 packets without decrypting payloads.
+- **Encrypted transport:** Connections use Iroh over QUIC / TLS 1.3. When two computers can reach each other directly, traffic goes peer to peer. When networks block direct paths, Iroh's public relay servers forward the encrypted packets without being able to read them.
+- **What relays can see:** Iroh's discovery and relay servers can see endpoint IDs, IP addresses, packet sizes, timing, and the protocol name (`relay-terminal/1`). They cannot see your commands, output, or files.
+- **One-time pairing code:** When you choose **Serve**, Relay shows a single-use `R6-` code (valid for 5 minutes, up to 5 attempts). It contains the public endpoint ID plus a separate 16-byte random secret. Only the endpoint ID goes into discovery — the secret stays private and is checked with **SPAKE2**. Protect the code like a password; anyone who uses it first can pair.
+- **Per-device keys:** After pairing, both computers save a random 32-byte key in Relay's private `0700` state folder (`controller-<uuid>.key` and `trusted-<uuid>.key`). Every connection after that uses **Noise (`NNpsk0_25519_ChaChaPoly_BLAKE2s`)** with fresh ephemeral keys. Treat these key files like SSH private keys. Do not copy or share them.
 
-The opaque invitation (`R6-` code, or `ADMIN-R6-` for elevated sessions) includes the public endpoint ID and a separate 16-byte random secret. Only the endpoint ID enters discovery. Inside QUIC, Relay runs SPAKE2 for enrollment and `Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s` for every session. Protect the entire invitation — anyone who obtains it first can pair. Using Iroh's public infrastructure introduces an availability dependency.
+## Access levels and control
 
-**Full-account access.** Serving grants full-account access without per-command prompts. A pairing code authorizes one enrollment for five minutes with up to five attempts. A random 32-byte per-device key is stored unencrypted in Relay’s `0700` state directory on both machines (`controller-<uuid>.key` and `trusted-<uuid>.key`). Protect these files like private keys. Never share them in diagnostics or sync them with a project. Anyone with either key file can act as that paired device while serving.
+- **Standard mode:** Paired controllers can run commands with your normal user account permissions, with no prompt per command.
+- **Administrator mode:** Requires local elevation (`sudo` on macOS/Linux, UAC on Windows) and a separate confirmation screen. Admin pairings use an `ADMIN-R6-` code, keep trust only in memory, and stop working as soon as you close the Serve window.
+- **Stopping and revoking:** Press `Ctrl+C` in the Serve window to stop accepting connections right away (standard pairings stay saved on disk). Press `R` then `Enter` to revoke all saved pairings and stop. Removing a device on the controller only deletes the controller's copy.
+- **Local receiver (`relay serve`):** Only for same-machine tools (`local`, `relay share`, and tests). Anyone running as your user account with access to the state folder can reach the local socket.
 
-To revoke all pairings on the receiver, press **R** then **Enter** in the Serve window. Stopping the receiver alone preserves trust. Removing a device on the controller only deletes its local copy.
+## Sandboxed WebAssembly
 
-**Administrator sessions.** Elevated pairing grants unrestricted system privileges to every controller paired during that session, including commands launched by its agents. A local confirmation is required (via `sudo` on macOS/Linux or UAC on Windows). The elevated receiver uses separate state, memory-only trust, and a fresh Anywhere identity. It does not expose the ordinary local IPC endpoint. Closing it invalidates session credentials, but cannot reverse changes, revoke access created by privileged commands, or guarantee detached children have stopped. Use standard access by default.
+`relay sandbox DEVICE ./module.wasm --value 42` (or MCP `run_sandbox`) runs an import-free WebAssembly module exporting `run(i32) -> i32` inside Wasmi with no filesystem, network, or environment access. Limits are 1 million fuel units, 16 MiB memory, 4096 table elements, and 256 KiB binary size. These are interpreter limits, not a full OS VM.
 
-**Local receiver (`relay serve`).** Used for same-machine IPC (`local` device, `relay share`, and local testing). Interactive prompts are workflow controls only — local processes with access to the state directory can reach the socket directly.
+## Preview status
 
-**No independent audit.** This pairing and Iroh integration has not undergone an independent security audit. Use only on trusted machines and protect pairing codes and state directories.
-
-## Compute sandbox
-
-Run `relay sandbox DEVICE ./module.wasm --value 42` or MCP `run_sandbox` with `device`, `local_path`, and `value` to execute a pure WebAssembly module exporting `run(i32) -> i32`. There are no WASI imports, filesystem handles, network APIs, or environment access. Wasmi validates the binary and limits execution to one million fuel units, one linear memory up to 16 MiB, one table up to 4096 elements, and a 256 KiB binary. These are interpreter limits, not an OS VM or a wall-time guarantee.
+This integration has **not** had an independent security audit. Use Relay only on trusted machines and keep pairing codes and state directories private.
