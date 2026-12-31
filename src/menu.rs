@@ -15,6 +15,8 @@ pub(crate) const BANNER: [&str; 4] = [
 ];
 const BANNER_WIDTH: u16 = 35;
 const TAGLINE: &str = "One agent. Every machine.";
+const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 #[derive(Clone, Copy)]
 pub(crate) enum Tone {
@@ -22,6 +24,68 @@ pub(crate) enum Tone {
     Success,
     Warning,
     Error,
+}
+
+fn draw_header(
+    out: &mut impl Write,
+    width: u16,
+    big: bool,
+    title: &str,
+    tone: Option<Tone>,
+) -> Result<()> {
+    let cols = width.saturating_sub(4) as usize;
+    let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
+    let styled_title = match tone {
+        Some(Tone::Info) => fit(title).cyan().bold(),
+        Some(Tone::Success) => fit(title).green().bold(),
+        Some(Tone::Warning) => fit(title).yellow().bold(),
+        Some(Tone::Error) => fit(title).red().bold(),
+        None => fit(title).bold(),
+    };
+    if big {
+        let bx = center(width, BANNER_WIDTH);
+        for (idx, line) in BANNER.iter().enumerate() {
+            queue!(
+                out,
+                cursor::MoveTo(bx, 1 + idx as u16),
+                Print((*line).bold())
+            )?;
+        }
+        let ver_len = VERSION.chars().count() as u16;
+        if width >= BANNER_WIDTH + ver_len * 2 + 6 {
+            queue!(
+                out,
+                cursor::MoveTo(width.saturating_sub(ver_len + 2), 1),
+                Print(VERSION.dark_grey())
+            )?;
+        }
+        let tx = center(width, TAGLINE.chars().count() as u16);
+        queue!(
+            out,
+            cursor::MoveTo(tx, 5),
+            Print("One agent. ".white()),
+            Print("Every machine.".cyan().italic()),
+            cursor::MoveTo(2, 7),
+            Print(styled_title)
+        )?;
+    } else {
+        let ver_len = VERSION.chars().count() as u16;
+        queue!(
+            out,
+            cursor::MoveTo(2, 1),
+            Print(fit("relay.").bold()),
+            Print(fit("   One agent. Every machine.").cyan())
+        )?;
+        if width >= 38 + ver_len + 2 {
+            queue!(
+                out,
+                cursor::MoveTo(width.saturating_sub(ver_len + 2), 1),
+                Print(VERSION.dark_grey())
+            )?;
+        }
+        queue!(out, cursor::MoveTo(2, 3), Print(styled_title))?;
+    }
+    Ok(())
 }
 
 fn center(width: u16, span: u16) -> u16 {
@@ -139,34 +203,7 @@ pub(crate) fn choose_with_body(
         let repaint = previous.is_none_or(|(last, _)| last != frame);
         if repaint {
             queue!(out, Clear(ClearType::All))?;
-            if big {
-                let bx = center(width, BANNER_WIDTH);
-                for (idx, line) in BANNER.iter().enumerate() {
-                    queue!(
-                        out,
-                        cursor::MoveTo(bx, 1 + idx as u16),
-                        Print((*line).bold())
-                    )?;
-                }
-                let tx = center(width, TAGLINE.chars().count() as u16);
-                queue!(
-                    out,
-                    cursor::MoveTo(tx, 5),
-                    Print("One agent. ".white()),
-                    Print("Every machine.".cyan().italic()),
-                    cursor::MoveTo(2, 7),
-                    Print(fit(title).bold())
-                )?;
-            } else {
-                queue!(
-                    out,
-                    cursor::MoveTo(2, 1),
-                    Print(fit("relay.").bold()),
-                    Print(fit("   One agent. Every machine.").cyan()),
-                    cursor::MoveTo(2, 3),
-                    Print(fit(title).bold())
-                )?;
-            }
+            draw_header(&mut out, width, big, title, None)?;
             for (i, line) in visible_body.iter().enumerate() {
                 queue!(
                     out,
@@ -254,41 +291,8 @@ pub(crate) fn notice(title: &str, message: &str, tone: Tone) {
             let max_offset = lines.len().saturating_sub(avail);
             offset = offset.min(max_offset);
             let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
-            let styled_title = match tone {
-                Tone::Info => fit(title).cyan().bold(),
-                Tone::Success => fit(title).green().bold(),
-                Tone::Warning => fit(title).yellow().bold(),
-                Tone::Error => fit(title).red().bold(),
-            };
             queue!(out, Clear(ClearType::All))?;
-            if big {
-                let bx = center(width, BANNER_WIDTH);
-                for (idx, line) in BANNER.iter().enumerate() {
-                    queue!(
-                        out,
-                        cursor::MoveTo(bx, 1 + idx as u16),
-                        Print((*line).bold())
-                    )?;
-                }
-                let tx = center(width, TAGLINE.chars().count() as u16);
-                queue!(
-                    out,
-                    cursor::MoveTo(tx, 5),
-                    Print("One agent. ".white()),
-                    Print("Every machine.".cyan().italic()),
-                    cursor::MoveTo(2, 7),
-                    Print(styled_title)
-                )?;
-            } else {
-                queue!(
-                    out,
-                    cursor::MoveTo(2, 1),
-                    Print(fit("relay.").bold()),
-                    Print(fit("   One agent. Every machine.").cyan()),
-                    cursor::MoveTo(2, 3),
-                    Print(styled_title)
-                )?;
-            }
+            draw_header(&mut out, width, big, title, Some(tone))?;
             for (i, line) in lines.iter().skip(offset).take(avail).enumerate() {
                 queue!(
                     out,
@@ -354,34 +358,7 @@ pub(crate) fn prompt(
         let start: u16 = if big { 9 } else { 5 };
         let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
         queue!(out, Clear(ClearType::All))?;
-        if big {
-            let bx = center(width, BANNER_WIDTH);
-            for (idx, line) in BANNER.iter().enumerate() {
-                queue!(
-                    out,
-                    cursor::MoveTo(bx, 1 + idx as u16),
-                    Print((*line).bold())
-                )?;
-            }
-            let tx = center(width, TAGLINE.chars().count() as u16);
-            queue!(
-                out,
-                cursor::MoveTo(tx, 5),
-                Print("One agent. ".white()),
-                Print("Every machine.".cyan().italic()),
-                cursor::MoveTo(2, 7),
-                Print(fit(title).bold())
-            )?;
-        } else {
-            queue!(
-                out,
-                cursor::MoveTo(2, 1),
-                Print(fit("relay.").bold()),
-                Print(fit("   One agent. Every machine.").cyan()),
-                cursor::MoveTo(2, 3),
-                Print(fit(title).bold())
-            )?;
-        }
+        draw_header(&mut out, width, big, title, None)?;
         for (i, line) in hint_lines.iter().enumerate() {
             queue!(
                 out,
@@ -434,6 +411,80 @@ pub(crate) fn prompt(
             KeyCode::Enter => return Ok(Some(value)),
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => value.push(c),
             _ => {}
+        }
+    }
+}
+
+pub(crate) fn with_spinner<T, F>(title: &str, detail: &str, work: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::{Duration, Instant};
+
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    let start = Instant::now();
+    let setup = || -> Result<io::Stdout> {
+        let mut out = io::stdout();
+        term::enable_raw_mode()?;
+        execute!(out, term::EnterAlternateScreen, cursor::Hide)?;
+        Ok(out)
+    };
+    let mut out = match setup() {
+        Ok(o) => o,
+        Err(_) => {
+            eprintln!("  {title} — {detail}");
+            return rx.recv().unwrap_or_else(|_| {
+                let _ = handle.join();
+                panic!("worker panicked")
+            });
+        }
+    };
+    let _restore = extensions::Restore;
+    let mut tick = 0usize;
+    let mut painted_size = None;
+    loop {
+        if let Ok((width, height)) = term::size() {
+            let cols = width.saturating_sub(4) as usize;
+            let big = width >= BANNER_WIDTH + 4 && height >= 14;
+            let row = if big { 10 } else { 6 };
+            let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
+            if painted_size != Some((width, height, big)) {
+                let _ = queue!(out, Clear(ClearType::All));
+                let _ = draw_header(&mut out, width, big, title, Some(Tone::Info));
+                let _ = queue!(
+                    out,
+                    cursor::MoveTo(2, height.saturating_sub(1)),
+                    Print(fit("Connecting over Iroh · Please wait…").dark_grey())
+                );
+                painted_size = Some((width, height, big));
+            }
+            let elapsed = start.elapsed().as_secs_f32();
+            let line = format!(
+                "{}  {}  ({elapsed:.1}s)",
+                SPINNER[tick % SPINNER.len()],
+                detail
+            );
+            let _ = queue!(
+                out,
+                cursor::MoveTo(2, row),
+                Print(fit(&line).cyan().bold()),
+                term::Clear(ClearType::UntilNewLine)
+            );
+            let _ = out.flush();
+        }
+        tick = tick.wrapping_add(1);
+        match rx.recv_timeout(Duration::from_millis(80)) {
+            Ok(value) => return value,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = handle.join();
+                panic!("worker panicked");
+            }
         }
     }
 }
@@ -498,12 +549,16 @@ fn device_picker() -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let code = code.trim();
+    let code = code.trim().to_owned();
     if code.is_empty() {
         return Ok(None);
     }
-    eprintln!("\n  Connecting to Anywhere receiver…");
-    match pair::pair_with_info(code) {
+    let result = with_spinner(
+        "Connecting to Anywhere receiver",
+        "Verifying pairing code over Iroh…",
+        move || pair::pair_with_info(&code),
+    );
+    match result {
         Ok((name, info)) => {
             notice(
                 "Paired successfully",
@@ -554,12 +609,20 @@ pub(crate) fn device_menu(d: String) {
         match choice {
             0 => {
                 let name = format!("live-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
-                if let Err(e) = terminal::call(
-                    &d,
-                    jobs::Action::Create {
-                        name: name.clone(),
-                        shell: None,
-                        cwd: None,
+                let dev = d.clone();
+                let session_name = name.clone();
+                if let Err(e) = with_spinner(
+                    &format!("Connecting to {d}"),
+                    "Starting remote shell session…",
+                    move || {
+                        terminal::call(
+                            &dev,
+                            jobs::Action::Create {
+                                name: session_name,
+                                shell: None,
+                                cwd: None,
+                            },
+                        )
                     },
                 ) {
                     notice(
@@ -589,7 +652,12 @@ pub(crate) fn device_menu(d: String) {
                 }
             }
             1 => {
-                let listing = match terminal::call(&d, jobs::Action::List { terminals: true }) {
+                let dev = d.clone();
+                let listing = match with_spinner(
+                    &format!("Connecting to {d}"),
+                    "Fetching running shells…",
+                    move || terminal::call(&dev, jobs::Action::List { terminals: true }),
+                ) {
                     Ok(v) => v,
                     Err(e) => {
                         notice(
@@ -644,41 +712,48 @@ pub(crate) fn device_menu(d: String) {
                     Err(e) => notice("Menu error", &format!("{e:#}"), Tone::Error),
                 }
             }
-            2 => match transport::call(&d, Op::Inspect { hardware: false }, 15, None, None) {
-                Ok(info) => {
-                    let runtimes = info["runtimes"]
-                        .as_object()
-                        .map(|map| {
-                            let found: Vec<&str> = map
-                                .iter()
-                                .filter(|(_, v)| v.is_string())
-                                .map(|(k, _)| k.as_str())
-                                .collect();
-                            if found.is_empty() {
-                                "none detected".into()
-                            } else {
-                                found.join(", ")
-                            }
-                        })
-                        .unwrap_or_else(|| "unknown".into());
-                    notice(
-                        &format!("{d} is online"),
-                        &format!(
-                            "Hostname   {}\nOS         {}\nArch       {}\nDesktop    {}\nRuntimes   {runtimes}",
-                            info["hostname"].as_str().unwrap_or("unknown"),
-                            info["os"].as_str().unwrap_or("unknown"),
-                            info["arch"].as_str().unwrap_or("unknown"),
-                            info["desktop"].as_str().unwrap_or("unknown"),
-                        ),
-                        Tone::Success,
-                    );
+            2 => {
+                let dev = d.clone();
+                match with_spinner(
+                    &format!("Connecting to {d}"),
+                    "Probing device status and runtimes…",
+                    move || transport::call(&dev, Op::Inspect { hardware: false }, 15, None, None),
+                ) {
+                    Ok(info) => {
+                        let runtimes = info["runtimes"]
+                            .as_object()
+                            .map(|map| {
+                                let found: Vec<&str> = map
+                                    .iter()
+                                    .filter(|(_, v)| v.is_string())
+                                    .map(|(k, _)| k.as_str())
+                                    .collect();
+                                if found.is_empty() {
+                                    "none detected".into()
+                                } else {
+                                    found.join(", ")
+                                }
+                            })
+                            .unwrap_or_else(|| "unknown".into());
+                        notice(
+                            &format!("{d} is online"),
+                            &format!(
+                                "Hostname   {}\nOS         {}\nArch       {}\nDesktop    {}\nRuntimes   {runtimes}",
+                                info["hostname"].as_str().unwrap_or("unknown"),
+                                info["os"].as_str().unwrap_or("unknown"),
+                                info["arch"].as_str().unwrap_or("unknown"),
+                                info["desktop"].as_str().unwrap_or("unknown"),
+                            ),
+                            Tone::Success,
+                        );
+                    }
+                    Err(e) => notice(
+                        &format!("{d} is unreachable"),
+                        &friendly_connection_error(&d, &e),
+                        Tone::Error,
+                    ),
                 }
-                Err(e) => notice(
-                    &format!("{d} is unreachable"),
-                    &friendly_connection_error(&d, &e),
-                    Tone::Error,
-                ),
-            },
+            }
             3 => {
                 if let Err(e) = extensions::dashboard(&d) {
                     notice(

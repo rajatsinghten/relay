@@ -490,7 +490,26 @@ pub fn interactive(device: &str) -> Result<()> {
     {
         return Ok(());
     }
-    let report = match dispatch(action(true)) {
+    let (client_arg, device_arg, access_arg, ws_arg) = (
+        client.to_owned(),
+        device.to_owned(),
+        access.to_owned(),
+        workspace.clone(),
+    );
+    let report = match menu::with_spinner(
+        &format!("Verifying {device}"),
+        "Saving config and checking device over Iroh…",
+        move || {
+            dispatch(Action::Setup {
+                client: client_arg,
+                device: device_arg,
+                access: access_arg,
+                workspace: ws_arg,
+                apply: true,
+                replace: true,
+            })
+        },
+    ) {
         Ok(v) => v,
         Err(e) => {
             menu::notice(

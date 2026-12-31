@@ -139,14 +139,34 @@ fn build_rows(tab: usize, v: &Value) -> (String, Vec<Row>) {
 }
 
 fn inspect_job(device: &str, id: &str) {
-    match terminal::call(
-        device,
-        jobs::Action::Read {
-            id: id.to_owned(),
-            cursor: 0,
-            wait: false,
-        },
-    ) {
+    let result = if device == "local" {
+        terminal::call(
+            device,
+            jobs::Action::Read {
+                id: id.to_owned(),
+                cursor: 0,
+                wait: false,
+            },
+        )
+    } else {
+        let d = device.to_owned();
+        let job_id = id.to_owned();
+        menu::with_spinner(
+            &format!("Reading job {id}"),
+            &format!("Fetching output from {device}…"),
+            move || {
+                terminal::call(
+                    &d,
+                    jobs::Action::Read {
+                        id: job_id,
+                        cursor: 0,
+                        wait: false,
+                    },
+                )
+            },
+        )
+    };
+    match result {
         Ok(page) => {
             let state = page["job"]["state"].as_str().unwrap_or("unknown");
             let output = page["base64"]
@@ -203,12 +223,22 @@ pub fn dashboard(device: &str) -> Result<Value> {
             raw_text.clear();
             let value = match tab {
                 0 => profiles().map(|p| json!({"local":true,"devices":inventory::rows(&p)})),
-                _ => crate::terminal::call(
+                _ if device == "local" => crate::terminal::call(
                     device,
                     jobs::Action::List {
                         terminals: tab == 2,
                     },
                 ),
+                _ => {
+                    let d = device.to_owned();
+                    let terminals = tab == 2;
+                    let label = if terminals { "terminals" } else { "jobs" };
+                    menu::with_spinner(
+                        &format!("Connecting to {device}"),
+                        &format!("Fetching {label}…"),
+                        move || crate::terminal::call(&d, jobs::Action::List { terminals }),
+                    )
+                }
             };
             match value {
                 Ok(v) if details => {

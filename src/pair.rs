@@ -306,7 +306,8 @@ impl Invitation {
         };
         let banner = menu::BANNER.join("\n  ");
         eprintln!(
-            "\n  {banner}\n  Anywhere · {access}\n  Share privately. Single use, valid for 5 minutes.\n\n  Relay code\n  {}\n\n  P + Enter  New code    R + Enter  Revoke all and stop    Ctrl+C  Stop\n",
+            "\n  {banner}\n  Anywhere · {access} · v{}\n  Share privately. Single use, valid for 5 minutes.\n\n  Relay code\n  {}\n\n  P + Enter  New code    R + Enter  Revoke all and stop    Ctrl+C  Stop\n",
+            env!("CARGO_PKG_VERSION"),
             pair_secret(&anywhere::ticket(peer, &self.secret), elevated)
         );
     }
