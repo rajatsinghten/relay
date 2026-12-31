@@ -12,7 +12,7 @@ const CLIENTS: &[(&str, &str)] = &[
     ("antigravity-ide", ".gemini/antigravity-ide/mcp_config.json"),
     ("commandcode", ".commandcode/mcp.json"),
     ("cursor", ".cursor/mcp.json"),
-    ("generic", ""),
+    ("generic", "Print JSON config to copy into any MCP client"),
 ];
 #[derive(Subcommand)]
 pub enum Action {
@@ -421,40 +421,115 @@ pub fn interactive(device: &str) -> Result<()> {
     else {
         return Ok(());
     };
-    eprint!("Local workspace [{}]  ", std::env::current_dir()?.display());
-    let mut line = String::new();
-    io::stdin().read_line(&mut line)?;
-    let workspace = if line.trim().is_empty() {
-        std::env::current_dir()?
-    } else {
-        PathBuf::from(line.trim())
+    let cwd = std::env::current_dir()?;
+    let default_ws = cwd.display().to_string();
+    let Some(input) = menu::prompt(
+        "Local workspace",
+        "Folder allowed for local file uploads and downloads. Leave as-is or type a path.",
+        "Workspace path",
+        Some(&default_ws),
+    )?
+    else {
+        return Ok(());
     };
+    let workspace = if input.trim().is_empty() {
+        cwd
+    } else {
+        PathBuf::from(input.trim())
+    };
+    let access = ["inspect", "coding", "all"][level];
     let action = |apply| Action::Setup {
         client: client.into(),
         device: device.into(),
-        access: ["inspect", "coding", "all"][level].into(),
+        access: access.into(),
         workspace: workspace.clone(),
         apply,
         replace: apply,
     };
-    let preview = dispatch(action(false))?;
-    eprintln!("{}", serde_json::to_string_pretty(&preview)?);
-    if menu::choose(
+    let preview = match dispatch(action(false)) {
+        Ok(v) => v,
+        Err(e) => {
+            menu::notice(
+                "Could not prepare MCP setup",
+                &format!(
+                    "{e:#}\n\nCheck that the workspace folder exists and the device is still paired."
+                ),
+                menu::Tone::Error,
+            );
+            return Ok(());
+        }
+    };
+    let tools_summary = match preview["tools"].as_array() {
+        Some(list) => format!("{} tools ({access})", list.len()),
+        None => "All tools".into(),
+    };
+    let target_path = preview["client_path"]
+        .as_str()
+        .unwrap_or("(copy snippet manually)");
+    let replacing = if preview["requires_replace"] == true {
+        "Yes — existing Relay entry will be replaced (undo backup saved)."
+    } else {
+        "No — adding a new Relay entry."
+    };
+    let confirm_body = format!(
+        "Client     {client}\nConfig     {target_path}\nDevice     {device}\nProfile    {}\nTools      {tools_summary}\nWorkspace  {}\nReplace    {replacing}",
+        preview["profile"].as_str().unwrap_or("-"),
+        preview["workspace"].as_str().unwrap_or("-")
+    );
+    if menu::choose_with_body(
         "Confirm MCP setup",
+        &confirm_body,
         &[
             ("Cancel", "Leave configuration unchanged"),
             (
                 "Save and verify",
-                "Replace the listed binding and keep an undo backup",
+                "Write the binding, keep an undo backup and check the device",
             ),
         ],
-    )? == Some(1)
+    )? != Some(1)
     {
-        let report = dispatch(action(true))?;
-        menu::pause(&format!(
-            "{}\nRestart your agent to refresh its tools.",
-            serde_json::to_string_pretty(&report)?
-        ))
+        return Ok(());
+    }
+    let report = match dispatch(action(true)) {
+        Ok(v) => v,
+        Err(e) => {
+            menu::notice(
+                "MCP setup failed",
+                &format!("{e:#}\n\nNo changes were completed. You can retry from the device menu."),
+                menu::Tone::Error,
+            );
+            return Ok(());
+        }
+    };
+    let verification = &report["verification"];
+    if verification["inspection"] == true {
+        let mut msg = format!(
+            "Saved and verified.\n\nClient     {client}\nConfig     {target_path}\nDevice     {device} ({})\nTools      {}\n\nRestart {client} to refresh its Relay tools.",
+            verification["hostname"].as_str().unwrap_or("online"),
+            verification["tools"]
+        );
+        if client == "generic" {
+            msg.push_str(&format!(
+                "\n\nCopy this into your MCP client config:\n{}",
+                serde_json::to_string_pretty(&report["mcpServers"])?
+            ));
+        }
+        menu::notice("MCP setup complete", &msg, menu::Tone::Success);
+    } else {
+        let err = verification["error"]
+            .as_str()
+            .unwrap_or("Device did not respond to verification");
+        let mut msg = format!(
+            "Configuration was saved, but {device} could not be reached to verify:\n{err}\n\nNext step: start Serve on {device}, then run:\n  relay mcp check --profile {} --device {device}\n\nRestart {client} once the device is online.",
+            report["profile"].as_str().unwrap_or("agent")
+        );
+        if client == "generic" {
+            msg.push_str(&format!(
+                "\n\nCopy this into your MCP client config:\n{}",
+                serde_json::to_string_pretty(&report["mcpServers"])?
+            ));
+        }
+        menu::notice("MCP saved · Device offline", &msg, menu::Tone::Warning);
     }
     Ok(())
 }

@@ -1,4 +1,5 @@
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 
 #[derive(Subcommand)]
 pub enum Tmux {
@@ -73,50 +74,108 @@ impl Drop for Restore {
     }
 }
 
-fn rows(tab: usize, v: &Value) -> String {
-    use std::fmt::Write;
-    let mut out = String::new();
+struct Row {
+    key: String,
+    text: String,
+}
+
+fn format_dashboard_error(device: &str, err: &anyhow::Error) -> String {
+    let raw = format!("{err:#}");
+    if device == "local" && raw.contains("RECEIVER_OFFLINE") {
+        "Local receiver is not running.\n  Start Serve from the main menu (or run `relay serve` for local-only access).".into()
+    } else if raw.contains("Cannot reach") || raw.contains("timed out") {
+        format!(
+            "Cannot reach {device}.\n  Check that Serve is open on {device} and both computers have internet access.\n  Press r to retry or Tab / Esc to go back."
+        )
+    } else {
+        raw
+    }
+}
+
+fn build_rows(tab: usize, v: &Value) -> (String, Vec<Row>) {
     if tab == 0 {
-        out.push_str("ALIAS                  CONNECTION\nlocal                  Local receiver\n");
+        let mut list = vec![Row {
+            key: "local".into(),
+            text: format!("{:<22} Local receiver", "local"),
+        }];
         if let Some(map) = v["devices"].as_object() {
             for (name, detail) in map {
                 let priv_level = detail["privilege"].as_str().unwrap_or("standard");
                 let host = detail["hostname"].as_str().unwrap_or("paired");
-                let _ = writeln!(out, "{name:22} Anywhere · {host} · {priv_level}");
+                list.push(Row {
+                    key: name.clone(),
+                    text: format!("{name:<22} Anywhere · {host} · {priv_level}"),
+                });
             }
         }
-        return out;
+        return ("ALIAS                  CONNECTION".into(), list);
     }
-    let items = &v["jobs"];
-    out.push_str("STATE       PID      NAME / ID                         WRITER\n");
-    if let Some(items) = items.as_array() {
-        if items.is_empty() {
-            out.push_str("  No entries. Press r to refresh.");
-        }
+    let mut list = Vec::new();
+    if let Some(items) = v["jobs"].as_array() {
         for item in items {
             let field = |key: &str| item[key].as_str().unwrap_or("-");
-            let _ = writeln!(
-                out,
-                "{:<11} {:<8} {:<33} {}",
-                field("state"),
-                item["pid"].to_string(),
-                item["name"].as_str().unwrap_or_else(|| field("id")),
-                if item["paused"] == true {
-                    "paused"
-                } else {
-                    field("writer")
-                }
-            );
+            let id = field("id");
+            let label = item["name"].as_str().unwrap_or(id);
+            let writer = if item["paused"] == true {
+                "paused"
+            } else {
+                field("writer")
+            };
+            list.push(Row {
+                key: id.to_owned(),
+                text: format!(
+                    "{:<11} {:<8} {:<33} {writer}",
+                    field("state"),
+                    item["pid"],
+                    label
+                ),
+            });
         }
     }
-    out
+    (
+        "STATE       PID      NAME / ID                         WRITER".into(),
+        list,
+    )
+}
+
+fn inspect_job(device: &str, id: &str) {
+    match terminal::call(
+        device,
+        jobs::Action::Read {
+            id: id.to_owned(),
+            cursor: 0,
+            wait: false,
+        },
+    ) {
+        Ok(page) => {
+            let state = page["job"]["state"].as_str().unwrap_or("unknown");
+            let output = page["base64"]
+                .as_str()
+                .and_then(|s| STANDARD.decode(s).ok())
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let body = if output.trim().is_empty() {
+                format!("Job     {id}\nDevice  {device}\nState   {state}\n\n(No output yet.)")
+            } else {
+                format!("Job     {id}\nDevice  {device}\nState   {state}\n\n{output}")
+            };
+            menu::notice(&format!("Job  /  {id}"), &body, menu::Tone::Info);
+        }
+        Err(e) => menu::notice(
+            &format!("Could not read job {id}"),
+            &format_dashboard_error(device, &e),
+            menu::Tone::Error,
+        ),
+    }
 }
 
 pub fn dashboard(device: &str) -> Result<Value> {
     use crossterm::{
         cursor,
-        event::{self, Event, KeyCode},
-        execute, terminal,
+        event::{self, Event, KeyCode, KeyModifiers},
+        execute, queue,
+        style::{Print, Stylize},
+        terminal as term,
     };
     use std::io::IsTerminal;
     ensure!(
@@ -124,16 +183,24 @@ pub fn dashboard(device: &str) -> Result<Value> {
         "Use an interactive terminal"
     );
     let mut tab = 0usize;
+    let mut selected = 0usize;
     let mut offset = 0usize;
     let mut reload = true;
     let labels = ["Devices", "Jobs", "Terminals"];
-    let mut body = String::new();
+    let mut heading = String::new();
+    let mut rows = Vec::<Row>::new();
+    let mut raw_text = String::new();
     let mut details = false;
-    terminal::enable_raw_mode()?;
+    let mut error_text: Option<String> = None;
+
+    term::enable_raw_mode()?;
     let _restore = Restore;
-    execute!(io::stdout(), terminal::EnterAlternateScreen, cursor::Hide)?;
+    execute!(io::stdout(), term::EnterAlternateScreen, cursor::Hide)?;
     loop {
         if reload {
+            error_text = None;
+            rows.clear();
+            raw_text.clear();
             let value = match tab {
                 0 => profiles().map(|p| json!({"local":true,"devices":inventory::rows(&p)})),
                 _ => crate::terminal::call(
@@ -143,64 +210,193 @@ pub fn dashboard(device: &str) -> Result<Value> {
                     },
                 ),
             };
-            body = match value {
-                Ok(v) if !details => rows(tab, &v),
-                Ok(v) => format!("{v:#}"),
-                Err(e) => format!("{e:#}"),
-            };
+            match value {
+                Ok(v) if details => {
+                    raw_text = format!("{v:#}");
+                }
+                Ok(v) => {
+                    let (h, r) = build_rows(tab, &v);
+                    heading = h;
+                    rows = r;
+                    if selected >= rows.len() {
+                        selected = rows.len().saturating_sub(1);
+                    }
+                }
+                Err(e) => {
+                    error_text = Some(format_dashboard_error(device, &e));
+                }
+            }
             reload = false;
         }
-        let (cols, rows) = terminal::size()?;
-        let height = rows.saturating_sub(4) as usize;
-        offset = offset.min(body.lines().count().saturating_sub(height));
+        let (cols, term_rows) = term::size()?;
+        let body_start: u16 = if error_text.is_some() || details {
+            3
+        } else {
+            4
+        };
+        let height = term_rows.saturating_sub(body_start + 2).max(1) as usize;
         let fit = |line: &str| {
             line.chars()
                 .filter(|c| !c.is_control())
-                .take(cols.saturating_sub(1) as usize)
+                .take(cols.saturating_sub(2) as usize)
                 .collect::<String>()
         };
-        let mut frame = format!(
-            "\x1b[H\x1b[1;36m{}\x1b[0m\x1b[K\r\n{}\x1b[K\r\n\x1b[K",
-            fit(&format!("RELAY   /   {device}   /   {}", labels[tab])),
-            fit("Tab switch   ↑↓ scroll   d details   r refresh   q quit")
-        );
-        for line in body.lines().skip(offset).take(height) {
-            frame.push_str("\r\n");
-            frame.push_str(&fit(line));
-            frame.push_str("\x1b[K");
-        }
-        frame.push_str("\x1b[J");
-        {
-            let mut out = io::stdout().lock();
-            out.write_all(frame.as_bytes())?;
-            out.flush()?;
-        }
-        if let Event::Key(k) = event::read()? {
-            if k.kind == event::KeyEventKind::Release {
-                continue;
+        let mut out = io::stdout().lock();
+        queue!(out, term::Clear(term::ClearType::All), cursor::MoveTo(0, 0))?;
+        queue!(out, Print(format!("relay. / {device} / ").cyan().bold()),)?;
+        for (idx, label) in labels.iter().enumerate() {
+            if idx > 0 {
+                queue!(out, Print(" | ".dark_grey()))?;
             }
-            match k.code {
-                KeyCode::Char('q') | KeyCode::Esc => break,
-                KeyCode::Tab | KeyCode::Right => {
-                    tab = (tab + 1) % labels.len();
-                    offset = 0;
-                    reload = true;
-                }
-                KeyCode::Left => {
-                    tab = (tab + labels.len() - 1) % labels.len();
-                    offset = 0;
-                    reload = true;
-                }
-                KeyCode::Down => offset += 1,
-                KeyCode::Up => offset = offset.saturating_sub(1),
-                KeyCode::Char('d') => {
-                    details = !details;
-                    reload = true;
-                    offset = 0;
-                }
-                KeyCode::Char('r') => reload = true,
-                _ => {}
+            if idx == tab {
+                queue!(out, Print(format!(" {label} ").black().on_cyan().bold()))?;
+            } else {
+                queue!(out, Print((*label).dark_grey()))?;
             }
+        }
+        queue!(
+            out,
+            cursor::MoveTo(0, 1),
+            Print(
+                fit("↑↓ Select   Enter Open   Tab Switch   d Details   r Refresh   Esc/q Back")
+                    .dark_grey()
+            )
+        )?;
+        if let Some(err) = &error_text {
+            for (i, line) in err.lines().take(height).enumerate() {
+                queue!(
+                    out,
+                    cursor::MoveTo(2, body_start + i as u16),
+                    Print(fit(line).yellow())
+                )?;
+            }
+        } else if details {
+            let lines: Vec<&str> = raw_text.lines().collect();
+            offset = offset.min(lines.len().saturating_sub(height));
+            for (i, line) in lines.iter().skip(offset).take(height).enumerate() {
+                queue!(
+                    out,
+                    cursor::MoveTo(0, body_start + i as u16),
+                    Print(fit(line))
+                )?;
+            }
+        } else {
+            queue!(out, cursor::MoveTo(2, 3), Print(fit(&heading).bold()))?;
+            if rows.is_empty() {
+                let empty = if tab == 1 {
+                    "No background jobs running. Press r to refresh."
+                } else {
+                    "No terminals open. Start one with Open shell or press r to refresh."
+                };
+                queue!(out, cursor::MoveTo(2, 4), Print(fit(empty).dark_grey()))?;
+            } else {
+                if selected < offset {
+                    offset = selected;
+                } else if selected >= offset + height {
+                    offset = selected + 1 - height;
+                }
+                for (i, row) in rows.iter().enumerate().skip(offset).take(height) {
+                    let y = body_start + (i - offset) as u16;
+                    let text = fit(&format!(
+                        "{} {}",
+                        if i == selected { "›" } else { " " },
+                        row.text
+                    ));
+                    queue!(
+                        out,
+                        cursor::MoveTo(0, y),
+                        Print(if i == selected {
+                            text.black().on_cyan().bold()
+                        } else {
+                            text.stylize()
+                        })
+                    )?;
+                }
+            }
+        }
+        out.flush()?;
+        drop(out);
+
+        let Event::Key(k) = event::read()? else {
+            continue;
+        };
+        if k.kind == event::KeyEventKind::Release {
+            continue;
+        }
+        match k.code {
+            KeyCode::Char('q') | KeyCode::Esc => break,
+            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
+            KeyCode::Tab | KeyCode::Right => {
+                tab = (tab + 1) % labels.len();
+                selected = 0;
+                offset = 0;
+                reload = true;
+            }
+            KeyCode::Left => {
+                tab = (tab + labels.len() - 1) % labels.len();
+                selected = 0;
+                offset = 0;
+                reload = true;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if details {
+                    offset += 1;
+                } else if !rows.is_empty() {
+                    selected = (selected + 1) % rows.len();
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if details {
+                    offset = offset.saturating_sub(1);
+                } else if !rows.is_empty() {
+                    selected = (selected + rows.len() - 1) % rows.len();
+                }
+            }
+            KeyCode::Char('d') => {
+                details = !details;
+                offset = 0;
+                reload = true;
+            }
+            KeyCode::Char('r') => reload = true,
+            KeyCode::Enter if !details && error_text.is_none() && !rows.is_empty() => {
+                let key = rows[selected].key.clone();
+                drop(Restore);
+                match tab {
+                    0 if key == "local" => {
+                        if transport::socket_ready() {
+                            menu::notice(
+                                "Local receiver",
+                                &format!(
+                                    "{}\n\nTo inspect local jobs or terminals, press Tab to switch tabs.",
+                                    pair::status()
+                                ),
+                                menu::Tone::Info,
+                            );
+                        } else {
+                            menu::notice(
+                                "Local receiver offline",
+                                "The local receiver is not running.\n\nChoose Serve from the main menu for Anywhere access, or run `relay serve` for local-only access.",
+                                menu::Tone::Warning,
+                            );
+                        }
+                    }
+                    0 => menu::device_menu(key),
+                    1 => inspect_job(device, &key),
+                    _ => {
+                        if let Err(e) = terminal::attach(device.to_owned(), key.clone(), 0) {
+                            menu::notice(
+                                &format!("Could not attach to {key}"),
+                                &format_dashboard_error(device, &e),
+                                menu::Tone::Error,
+                            );
+                        }
+                    }
+                }
+                term::enable_raw_mode()?;
+                execute!(io::stdout(), term::EnterAlternateScreen, cursor::Hide)?;
+                reload = true;
+            }
+            _ => {}
         }
     }
     Ok(Value::Null)

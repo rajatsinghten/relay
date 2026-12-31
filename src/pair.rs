@@ -491,6 +491,18 @@ pub fn receive(admin: bool) -> Result<Value> {
     transport::serve_with(true, Some(ep))
 }
 
+pub fn pair_with_info(code: &str) -> Result<(String, Value)> {
+    let code = code.trim();
+    ensure!(!code.is_empty(), "No pairing code entered");
+    let elevated = code.starts_with("ADMIN-");
+    let (id, secret) = anywhere::parse(code.strip_prefix("ADMIN-").unwrap_or(code))?;
+    let name = enroll(id, secret, elevated)?;
+    let info = transport::call(&name, Op::Inspect { hardware: false }, 30, None, None)
+        .context("Paired, but the command check failed")?;
+    inventory::paired(&name, &info)?;
+    Ok((name, info))
+}
+
 pub fn ask(code: Option<String>) -> Result<String> {
     let code = match code {
         Some(code) => code.trim().to_owned(),
@@ -501,14 +513,8 @@ pub fn ask(code: Option<String>) -> Result<String> {
             line.trim().to_owned()
         }
     };
-    let elevated = code.starts_with("ADMIN-");
-    let (id, secret) = anywhere::parse(code.strip_prefix("ADMIN-").unwrap_or(&code))?;
     eprintln!("  Connecting to Anywhere receiver…");
-    let name = enroll(id, secret, elevated)?;
-    let info = transport::call(&name, Op::Inspect { hardware: false }, 30, None, None)
-        .context("Paired, but the command check failed")?;
-    inventory::paired(&name, &info)?;
-    Ok(name)
+    pair_with_info(&code).map(|(name, _)| name)
 }
 
 #[cfg(test)]
