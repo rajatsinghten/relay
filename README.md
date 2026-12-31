@@ -1,12 +1,4 @@
-<p align="center">
-  <img src="assets/relay.png" width="96" height="96" alt="Relay icon">
-</p>
 
-<h1 align="center">Relay</h1>
-
-<p align="center">
-  Run commands, manage files, share live terminals, and connect your coding agent to another computer without SSH setup.
-</p>
 
 <p align="center">
   <a href="https://github.com/rajatsinghten/relay/releases/download/v1.0.0-preview.10/Relay-Launch.mp4">
