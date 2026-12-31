@@ -7,6 +7,19 @@ use crossterm::{
     terminal::{self as term, Clear, ClearType},
 };
 
+pub(crate) const BANNER: [&str; 4] = [
+    "              ▀██                  ",
+    "██▄▀▀█ ▄█▀▀█▄  ██   ▀▀▀█▄ ██  ██   ",
+    "██     ██▀▀▀▀  ██  ▄█▀▀██ ▀█▄▄██   ",
+    "██     ▀█▄▄█▀ ▄██▄ ▀█▄▄██  ▄▄▄█▀ ██",
+];
+const BANNER_WIDTH: u16 = 35;
+const TAGLINE: &str = "One agent. Every machine.";
+
+fn center(width: u16, span: u16) -> u16 {
+    width.saturating_sub(span) / 2
+}
+
 pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usize>> {
     let mut out = io::stdout();
     term::enable_raw_mode()?;
@@ -16,8 +29,10 @@ pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usi
     let mut previous = None;
     loop {
         let (width, height) = term::size()?;
+        let big = width >= BANNER_WIDTH + 4 && height as usize >= entries.len() * 2 + 11;
+        let header_rows: u16 = if big { 9 } else { 5 };
         let cols = width.saturating_sub(5) as usize;
-        let rows = (height.saturating_sub(7) / 2).max(1) as usize;
+        let rows = (height.saturating_sub(header_rows + 2) / 2).max(1) as usize;
         let offset = (selected + 1usize).saturating_sub(rows);
         let fit = |s: &str| {
             s.chars()
@@ -25,23 +40,44 @@ pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usi
                 .take(cols)
                 .collect::<String>()
         };
-        let frame = (width, height, offset);
+        let frame = (width, height, offset, big);
         let repaint = previous.is_none_or(|(last, _)| last != frame);
         if repaint {
-            queue!(
-                out,
-                Clear(ClearType::All),
-                cursor::MoveTo(2, 1),
-                Print(fit("RELAY   /   One agent. Every machine.").cyan().bold()),
-                cursor::MoveTo(2, 3),
-                Print(fit(title).bold())
-            )?;
+            queue!(out, Clear(ClearType::All))?;
+            if big {
+                let bx = center(width, BANNER_WIDTH);
+                for (idx, line) in BANNER.iter().enumerate() {
+                    queue!(
+                        out,
+                        cursor::MoveTo(bx, 1 + idx as u16),
+                        Print((*line).bold())
+                    )?;
+                }
+                let tx = center(width, TAGLINE.chars().count() as u16);
+                queue!(
+                    out,
+                    cursor::MoveTo(tx, 5),
+                    Print("One agent. ".white()),
+                    Print("Every machine.".cyan().italic()),
+                    cursor::MoveTo(2, 7),
+                    Print(fit(title).bold())
+                )?;
+            } else {
+                queue!(
+                    out,
+                    cursor::MoveTo(2, 1),
+                    Print(fit("relay.").bold()),
+                    Print(fit("   One agent. Every machine.").cyan()),
+                    cursor::MoveTo(2, 3),
+                    Print(fit(title).bold())
+                )?;
+            }
         }
         for (i, (name, hint)) in entries.iter().enumerate().skip(offset).take(rows) {
             if !repaint && i != selected && previous.is_none_or(|(_, old)| old != i) {
                 continue;
             }
-            let row = 5 + 2 * (i - offset) as u16;
+            let row = header_rows + 2 * (i - offset) as u16;
             let label = fit(&format!("{} {name}", if selected == i { "›" } else { " " }));
             queue!(
                 out,
@@ -79,7 +115,7 @@ pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usi
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
             KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
             KeyCode::Up | KeyCode::Char('k') => {
-                selected = (selected + entries.len() - 1) % entries.len()
+                selected = (selected + entries.len() - 1) % entries.len();
             }
             KeyCode::Down | KeyCode::Char('j') => selected = (selected + 1) % entries.len(),
             KeyCode::Enter => return Ok(Some(selected)),
@@ -87,6 +123,7 @@ pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usi
         }
     }
 }
+
 fn device() -> Result<Option<String>> {
     let devices = profiles()?;
     let details = inventory::rows(&devices);
@@ -96,124 +133,33 @@ fn device() -> Result<Option<String>> {
             (
                 n.clone(),
                 format!(
-                    "{} · {} · {} · last seen {}",
+                    "{} · {} · last seen {}",
                     r["hostname"].as_str().unwrap_or("Paired"),
-                    r["network"].as_str().unwrap_or(""),
-                    r["privilege"].as_str().unwrap_or(""),
+                    r["privilege"].as_str().unwrap_or("standard"),
                     r["last_seen"].as_str().unwrap_or("unknown")
                 ),
             )
         })
         .collect();
     let mut rows: Vec<_> = devices
-        .iter()
-        .map(|(name, host)| {
-            (
-                name.as_str(),
-                if pair::paired(host) {
-                    labels[name].as_str()
-                } else {
-                    host.as_str()
-                },
-            )
-        })
+        .keys()
+        .map(|name| (name.as_str(), labels[name].as_str()))
         .collect();
-    rows.sort_by_key(|r| !pair::paired(&devices[r.0]));
-    let n = rows
-        .iter()
-        .take_while(|r| pair::paired(&devices[r.0]))
-        .count();
-    rows.insert(
-        n,
-        (
-            "Pair new PC",
-            "Paste an Anywhere code or enter a LAN address",
-        ),
-    );
-    rows.push((
-        "Add device via SSH",
-        "Advanced · existing verified SSH destination",
-    ));
+    rows.push(("Pair new PC", "Paste a one-time Anywhere code"));
     let Some(i) = choose("Connect  /  Devices", &rows)? else {
         return Ok(None);
     };
-    if i != n && i + 1 < rows.len() {
+    if i + 1 < rows.len() {
         return Ok(Some(rows[i].0.to_owned()));
     }
-    if i == n {
-        return pair::ask(None).map(Some);
-    }
-    if !setup::ready(false) && !enable_ssh(false)? {
-        return Ok(None);
-    }
-    let ask = |label: &str| -> Result<String> {
-        print!("{label}  ");
-        io::stdout().flush()?;
-        let mut s = String::new();
-        io::stdin().read_line(&mut s)?;
-        Ok(s.trim().to_owned())
-    };
-    let name = ask("Device name (e.g. windows-pc)")?;
-    let host = ask("SSH alias or user@host")?;
-    if name.is_empty() || host.is_empty() {
-        return Ok(None);
-    }
-    profile(name.clone(), Some(host))?;
-    Ok(Some(name))
-}
-fn enable_ssh(server: bool) -> Result<bool> {
-    if server
-        && !setup::ready(true)
-        && choose(
-            "Enable SSH access to this computer?",
-            &[
-                ("Cancel", "Leave system settings unchanged"),
-                (
-                    "Enable SSH",
-                    "Enables remote login. New servers allow private LAN access on port 22.",
-                ),
-            ],
-        )? != Some(1)
-    {
-        return Ok(false);
-    }
-    #[cfg(windows)]
-    {
-        setup::interactive(server)
-    }
-    #[cfg(not(windows))]
-    {
-        setup::configure(server)?;
-        Ok(true)
-    }
-}
-
-pub fn setup_menu() -> Result<Value> {
-    use std::io::IsTerminal;
-    ensure!(
-        io::stdin().is_terminal() && io::stdout().is_terminal(),
-        "Open Relay in a terminal to set up SSH"
-    );
-    if let Some(i @ (0 | 1)) = choose(
-        "OpenSSH setup  /  How will you use this computer?",
-        &[
-            ("Connect", "Check or install the SSH client only"),
-            (
-                "Serve and connect",
-                "Install missing components and start the SSH server",
-            ),
-            ("Skip", "Keep Relay installed without changing SSH"),
-        ],
-    )? {
-        enable_ssh(i == 1)?;
-    }
-    Ok(Value::Null)
+    pair::ask(None).map(Some)
 }
 
 pub(crate) fn pause(message: &str) {
     eprintln!("\n  {message}\n  Press Enter to return to the menu.");
     let _ = io::stdin().read_line(&mut String::new());
 }
+
 pub fn run() -> Result<()> {
     #[cfg(windows)]
     if !transport::socket_ready() && !setup::offer_install()? {
@@ -238,16 +184,11 @@ pub fn run() -> Result<()> {
                     if active {
                         status.as_str()
                     } else {
-                        "Local network or Anywhere · standard or admin"
+                        "Share this computer over Anywhere · standard or admin"
                     },
                 ),
-                ("Connect", "Saved devices or one-time pairing"),
+                ("Connect", "Saved devices or pair with a one-time code"),
                 ("Dashboard", "Browse devices, processes and terminals"),
-                (
-                    "Set up SSH",
-                    "Install or check remote access on this computer",
-                ),
-                ("Advanced receiver", "Local access or existing SSH"),
                 ("Quit", "Return to your shell"),
             ],
         )? {
@@ -271,22 +212,6 @@ pub fn run() -> Result<()> {
                 else {
                     continue;
                 };
-                let Some(network) = choose(
-                    "Serve  /  Code holders can run commands without prompts",
-                    &[
-                        (
-                            "Local network",
-                            "LAN address + code · TCP 47821 on your subnet",
-                        ),
-                        (
-                            "Anywhere",
-                            "One code · Iroh discovery and encrypted relay fallback",
-                        ),
-                    ],
-                )?
-                else {
-                    continue;
-                };
                 #[cfg(windows)]
                 {
                     let Some(choice) = choose(
@@ -304,56 +229,9 @@ pub fn run() -> Result<()> {
                     };
                     runtime::permit(choice == 1);
                 }
-                if let Err(e) = admin::receive(false, network == 1, level == 1) {
-                    pause(&format!("Could not start receiver. {e:#}"))
+                if let Err(e) = admin::receive(level == 1) {
+                    pause(&format!("Could not start receiver. {e:#}"));
                 }
-            }
-            Some(4) => {
-                if transport::socket_ready() {
-                    pause("Relay is already running in the original window.");
-                    continue;
-                }
-                let auto = match choose(
-                    "Serve  /  Full account access",
-                    &[
-                        ("Ask each time", "Review each operation before it runs"),
-                        (
-                            "Auto until stopped",
-                            "All requests run with your account privileges",
-                        ),
-                    ],
-                )? {
-                    Some(0) => false,
-                    Some(1) => match choose(
-                        "Auto approves ALL clients that can reach this receiver",
-                        &[
-                            ("Cancel", "Keep the receiver off"),
-                            (
-                                "Start auto mode",
-                                "Full account access until Ctrl+C. Trusted systems only.",
-                            ),
-                        ],
-                    )? {
-                        Some(1) => true,
-                        _ => continue,
-                    },
-                    _ => continue,
-                };
-                if !setup::ready(true) {
-                    match choose(
-                        "SSH server unavailable  /  Choose access",
-                        &[
-                            ("Local only", "Use Relay on this computer without SSH"),
-                            ("Remote access", "Set up OpenSSH for incoming connections"),
-                        ],
-                    )? {
-                        Some(0) => (),
-                        Some(1) if enable_ssh(true)? => (),
-                        _ => continue,
-                    }
-                }
-                transport::serve(auto)?;
-                return Ok(());
             }
             Some(1) => {
                 let d = match device() {
@@ -364,40 +242,17 @@ pub fn run() -> Result<()> {
                         continue;
                     }
                 };
-                let paired = profiles()?.get(&d).is_some_and(|h| pair::paired(h));
-                let mut actions = vec![
+                let actions = [
                     ("Open shell", "Start an interactive terminal on this device"),
                     ("Resume shell", "Reattach to a running terminal"),
                     ("Dashboard", "Inspect this device"),
-                ];
-                if paired {
-                    actions.push((
+                    (
                         "Connect to AI agent (MCP)",
                         "Choose client, workspace and allowed tools",
-                    ));
-                    actions.push(("Forget device", "Remove only this saved connection"));
-                }
-                if cfg!(unix) && !paired {
-                    actions.extend([
-                        (
-                            "Sign in once",
-                            "Reuse OpenSSH for CLI and MCP until idle for 1 hour",
-                        ),
-                        (
-                            "Sign in once · Windows",
-                            "Use the Windows per-user installer with cmd.exe",
-                        ),
-                        (
-                            "Sign out",
-                            "Close this shared connection and active channels",
-                        ),
-                    ]);
-                }
-                let mut title = if paired {
-                    format!("Paired  /  {d}  ·  Passwordless")
-                } else {
-                    format!("Connect  /  {d}")
-                };
+                    ),
+                    ("Forget device", "Remove only this saved connection"),
+                ];
+                let mut title = format!("Paired  /  {d}  ·  Passwordless");
                 loop {
                     match choose(&title, &actions)? {
                         Some(0) => {
@@ -439,11 +294,11 @@ pub fn run() -> Result<()> {
                         Some(2) => {
                             extensions::dashboard(&d)?;
                         }
-                        Some(3) if paired => match onboarding::interactive(&d) {
+                        Some(3) => match onboarding::interactive(&d) {
                             Ok(()) => (),
                             Err(e) => pause(&format!("Setup failed: {e:#}")),
                         },
-                        Some(4) if paired => {
+                        Some(4) => {
                             if choose(
                                 &format!("Forget {d}?"),
                                 &[
@@ -452,17 +307,9 @@ pub fn run() -> Result<()> {
                                 ],
                             )? == Some(1)
                             {
-                                profile(d.clone(), None)?;
+                                profile(d.clone())?;
                                 break;
                             }
-                        }
-                        Some(i @ (3 | 4)) => {
-                            login::session(&d, Some(i == 4))?;
-                            title = format!("{d}  /  Signed in · 1 hour idle timeout");
-                        }
-                        Some(5) => {
-                            login::session(&d, None)?;
-                            title = format!("{d}  /  Signed out");
                         }
                         _ => break,
                     }
@@ -470,9 +317,6 @@ pub fn run() -> Result<()> {
             }
             Some(2) => {
                 extensions::dashboard("local")?;
-            }
-            Some(3) => {
-                setup_menu()?;
             }
             _ => return Ok(()),
         }

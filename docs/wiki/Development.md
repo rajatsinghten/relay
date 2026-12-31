@@ -31,30 +31,21 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --locked
-python3 tests/pair.py target/debug/relay
-python3 tests/polish.py target/debug/relay
 python3 tests/preview.py target/debug/relay
 python3 tests/extensions.py target/debug/relay
 python3 tests/menu.py target/debug/relay       # Unix
 python3 tests/dashboard.py target/debug/relay  # Unix
-tests/isolation.sh  # Linux with Docker, disposable restricted SSH and tmux tests
 python3 tests/takeover.py target/debug/relay  # Unix
-python3 tests/login.py target/debug/relay     # macOS/Linux, stub service manager
 ```
 
 ## Optional network tests
 
-Run these separately if you want to exercise Anywhere using public Iroh services. The second run forces the relay path.
+Run these separately to exercise Anywhere pairing, MCP setup, and forwarding using public Iroh services. The second run forces the relay path.
 
 ```sh
 python3 tests/anywhere.py target/debug/relay  # opt-in, uses public Iroh services
+python3 tests/polish.py target/debug/relay    # opt-in, uses public Iroh services
 RELAY_RELAY_ONLY=1 python3 tests/anywhere.py target/debug/relay  # disable direct paths
-```
-
-The opt-in SSH test requires a disposable POSIX receiver with Python 3 and a configured MCP profile named `coding` and a registered alias in place of `DEVICE`. It creates a temporary project, edits and serves an HTML file, reconnects, verifies a forwarded HTTP request, and removes the project.
-
-```sh
-python3 tests/remote.py target/debug/relay coding DEVICE
 ```
 
 ## Build release packages
@@ -73,11 +64,9 @@ Preview downloads are unsigned. Check the release checksums before installing. T
 
 | Feature | Target scope |
 | --- | --- |
-| Trusted receiver, CLI, MCP, sync, compute sandbox | macOS, Windows and Linux native builds |
-| Restricted SSH hosting | Linux with openat2 and procfs, dedicated identity required |
+| Trusted receiver, Iroh Anywhere, CLI, MCP, sync, compute sandbox | macOS, Windows and Linux native builds |
 | Managed tmux and existing pane inspection | Linux with tmux installed |
 | Terminal takeover and dashboard UI tests | macOS and Linux |
-| Direct SSH, catalog and optional jump fallback | Tested from macOS to Linux |
 
 ## Operating limits
 

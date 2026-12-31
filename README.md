@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="assets/relay.png" width="88" height="88" alt="Relay fuse icon" style="display: block; margin: 0 auto;">
+  <img src="assets/relay.png" width="96" height="96" alt="Relay icon" style="display: block; margin: 0 auto;">
 </p>
 
 # Relay
 
-Run commands on another computer from your terminal or coding agent.
+Run commands on another computer from your terminal or coding agent — over Iroh, with no SSH setup.
 
 ## Debug a Windows failure from your Mac
 
@@ -21,8 +21,8 @@ You can ask for a fix and rerun the test without signing in to your agent on Win
 ## Get started
 
 1. [Download Relay](https://github.com/rajatsinghten/relay/releases) on both computers. Run `relay.exe` on Windows or extract the archive and run `sh install.sh` on macOS or Linux.
-2. On the remote computer, open Relay and choose **Serve → Standard user → Anywhere**. On Windows, choose **Off** for visible launches. Leave Relay open.
-3. On your computer, run `relay`, choose **Connect → Pair new PC**, and paste the one-time code.
+2. On the remote computer, open Relay and choose **Serve → Standard user**. On Windows, choose **Off** for visible launches. Leave Relay open.
+3. On your computer, run `relay`, choose **Connect → Pair new PC**, and paste the one-time `R6-` code.
 
 Choose **Open shell** to work directly or **Connect to AI agent (MCP)** to use your coding agent.
 

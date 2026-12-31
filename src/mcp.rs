@@ -145,7 +145,7 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ("stop_session", "Stop the specified terminal", "id"),
     (
         "open_forward",
-        "Bind controller loopback to target loopback over SSH",
+        "Bind controller loopback to target loopback",
         "port local_port?",
     ),
     (

@@ -31,7 +31,7 @@ You should see the Windows computer name in the same chat. On macOS or Linux use
 Run these checks in a new terminal on the computer running the agent.
 
 1. Run `relay devices --probe`. If the PC is missing, check [the connection](Connection-options.md) first. Use the exact saved alias wherever you see `DEVICE`.
-2. Run `relay mcp status`. Check the client, profile, workspace and selected device. The menu configures one pairing per client. SSH destinations require a manual profile.
+2. Run `relay mcp status`. Check the client, profile, workspace and selected device. The menu configures one pairing per client.
 3. Ask the agent to call `list_machines` and `inspect_machine`. If the tools are missing, restart the client and check that its Relay server is enabled. If inspection works but `execute_command` is missing, repeat setup with **Coding**.
 4. After pairing again, especially for a new administrator session, review and save the new device in setup and restart the agent. The old profile stays tied to the previous pairing.
 
@@ -53,7 +53,7 @@ relay mcp check --profile agent-codex --device DEVICE
 Use `--workspace PATH` to select another local folder. Replacing an existing setup requires `--replace --apply` after review. To undo the last setup, run `relay mcp undo --client codex` before editing either file. Keep backups private because they can contain other client secrets.
 
 <details>
-<summary>Advanced setup for SSH, multiple devices or custom client paths</summary>
+<summary>Advanced setup for multiple devices or custom client paths</summary>
 
 Run `relay mcp` over stdio for local-only operation from the current workspace. To expose remote machines, register them first and create a profile in the controller's Relay state directory. Run `relay devices` once to create the private state directory, then create its `profiles` subdirectory. Use the appropriate path for the `coding` profile. Replace `DEVICE` with a registered alias and use an existing absolute local workspace. This example allows inspection only. Omitting `tools` allows all tools.
 

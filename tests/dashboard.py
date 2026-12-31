@@ -19,8 +19,7 @@ with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
     original=termios.tcgetattr(slave)
     view=spawn(stack,"dashboard",stdin=slave,stdout=slave,stderr=slave)
     read_until(master,b"Local receiver")
-    for key,expected in [(b"\t",b"Jobs"),(b"\t",b"Terminals"),(b"\t",b"Local grants"),
-                         (b"\t",b"Local approvals"),(b"d",b"entries"),(b"r",b"entries")]:
+    for key,expected in [(b"\t",b"Jobs"),(b"\t",b"Terminals"),(b"d",b"jobs"),(b"r",b"jobs")]:
         os.write(master,key)
         read_until(master,expected)
     os.write(master,b"q")

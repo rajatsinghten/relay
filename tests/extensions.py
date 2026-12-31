@@ -1,4 +1,4 @@
-"""Cross-platform dry runs, conflict handling, exclusions, watches and discovery."""
+"""Cross-platform dry runs, conflict handling, exclusions, watches and sandbox checks."""
 import os
 from pathlib import Path
 import subprocess
@@ -53,20 +53,10 @@ def exercise(root,stack):
     local.unlink()
     cli(*args)
     assert remote.exists()
-    (home/"catalog.json").write_text('{"vm":"user@vm.example"}')
-    assert cli("discover","local")["inventory"]=={"vm":"user@vm.example"}
-    assert "vm" not in cli("devices")["profiles"]
-    cli("add","vm","--ssh","example.invalid")
-    cli("route","vm","--fallback","jump")
-    assert cli("route","vm")["route"]==["example.invalid","jump"]
-    cli("route","vm","--clear")
-    assert cli("route","vm")["route"] is None
     bad=root/"bad.wasm"
     bad.write_bytes(b"bad")
     fails("sandbox","local",str(bad))
     if sys.platform!="linux":
-        fails("gate")
-        fails("grant","--uid","100","--root",str(src))
         fails("tmux","create","local","--name","tm")
     print("Extension checks passed")
 

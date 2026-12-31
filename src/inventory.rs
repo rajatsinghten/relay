@@ -11,27 +11,32 @@ fn cache(host: &str) -> Result<PathBuf> {
         .parse::<Uuid>()?;
     Ok(home()?.join(format!("device-{id}.json")))
 }
+
 fn metadata(name: &str, host: &str) -> Value {
-    let network = if host.starts_with("paired://iroh-") {
-        "anywhere"
-    } else if pair::paired(host) {
-        "lan"
-    } else {
-        "ssh"
-    };
     let admin = pair::paired(host) && name.starts_with("admin-");
-    let mut row = json!({"device":name,"network":network,"ephemeral":admin,"privilege":if admin{"administrator"}else if network=="ssh"{"unknown"}else{"standard"},"status":"unknown","hostname":null,"os":null,"paired_at":null,"last_seen":null});
+    let mut row = json!({
+        "device": name,
+        "network": "anywhere",
+        "ephemeral": admin,
+        "privilege": if admin { "administrator" } else { "standard" },
+        "status": "unknown",
+        "hostname": null,
+        "os": null,
+        "paired_at": null,
+        "last_seen": null
+    });
     if let Some(saved) = cache(host)
         .ok()
         .and_then(|p| fs::read(p).ok())
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
     {
         for key in ["hostname", "os", "paired_at", "last_seen"] {
-            row[key] = saved[key].clone()
+            row[key] = saved[key].clone();
         }
     }
     row
 }
+
 pub fn record(name: &str, host: &str, info: Option<&Value>) -> Result<()> {
     let mut row = metadata(name, host);
     if let Some(info) = info {
@@ -39,10 +44,10 @@ pub fn record(name: &str, host: &str, info: Option<&Value>) -> Result<()> {
         row["os"] = info["os"].clone();
     }
     let now = json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-
     row["last_seen"] = now;
     store(host, &row)
 }
+
 fn store(host: &str, row: &Value) -> Result<()> {
     let mut f = tempfile::NamedTempFile::new_in(home()?)?;
     serde_json::to_writer(&mut f, row)?;
@@ -50,18 +55,21 @@ fn store(host: &str, row: &Value) -> Result<()> {
     f.persist(cache(host)?)?;
     Ok(())
 }
+
 pub fn forget(host: &str) -> Result<()> {
     let path = cache(host)?;
     if path.try_exists()? {
-        fs::remove_file(path)?
+        fs::remove_file(path)?;
     }
     Ok(())
 }
+
 pub fn rows(map: &BTreeMap<String, String>) -> BTreeMap<String, Value> {
     map.iter()
         .map(|(name, host)| (name.clone(), metadata(name, host)))
         .collect()
 }
+
 pub fn hint(name: &str) -> String {
     let mut hint = format!("Cannot reach {name}. Check Serve or run relay devices --probe");
     if let Ok(map) = profiles() {
@@ -84,6 +92,7 @@ pub fn hint(name: &str) -> String {
     }
     hint
 }
+
 pub fn list(probe: bool) -> Result<Value> {
     let map = profiles()?;
     let mut details = rows(&map);
@@ -123,6 +132,7 @@ pub fn list(probe: bool) -> Result<Value> {
     }
     Ok(json!({"local":true,"profiles":map,"details":details}))
 }
+
 pub fn paired(name: &str, info: &Value) -> Result<()> {
     let map = profiles()?;
     let host = map.get(name).context("Pairing no longer registered")?;
@@ -138,7 +148,7 @@ pub fn display(probe: bool) -> Result<Value> {
         .as_object()
         .context("Missing device details")?;
     if rows.is_empty() {
-        println!("No remote devices. Run relay pair to connect a PC.")
+        println!("No remote devices. Run relay pair to connect a PC.");
     }
     for (alias, row) in rows {
         let get = |key: &str| {

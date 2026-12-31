@@ -1,6 +1,6 @@
-"""Independent client and receiver homes. Never write a developer's client configuration."""
+"""Independent client and receiver homes over Iroh Anywhere. Never write a developer's client configuration."""
 from preview import Agent, ExitStack, Path, RELAY, os, sys, tempfile, subprocess, json
-import re, shutil
+import shutil
 
 with tempfile.TemporaryDirectory(dir=None if os.name=="nt" else "/tmp") as tmp, ExitStack() as stack:
     root=Path(tmp)
@@ -8,17 +8,17 @@ with tempfile.TemporaryDirectory(dir=None if os.name=="nt" else "/tmp") as tmp, 
     os.chdir(root)
     home=root/"controller"
     os.environ.update(HOME=tmp,CODEX_HOME=str(root/"codex"),RELAY_HOME=str(home))
-    server=subprocess.Popen([RELAY,"receive","--loopback"],stdin=subprocess.PIPE,stderr=subprocess.PIPE,
+    server=subprocess.Popen([RELAY,"receive"],stdin=subprocess.PIPE,stderr=subprocess.PIPE,
                             env=dict(os.environ,RELAY_HOME=str(root/"receiver")),text=True,errors="replace")
     stack.callback(server.wait)
     stack.callback(server.kill)
-    line=next(s for s in server.stderr if "Relay code" in s)
+    code=next(s.strip() for s in server.stderr if "R6-" in s)
     def cli(*args,code="",fail=False,extra=None):
         r=subprocess.run([RELAY,"--json",*args],input=code+"\n",text=True,encoding="utf8",errors="replace",
-                         capture_output=True,timeout=35,env=dict(os.environ,**(extra or {})))
+                         capture_output=True,timeout=70,env=dict(os.environ,**(extra or {})))
         assert bool(r.returncode)==fail,(args,r.stdout,r.stderr)
         return json.loads(r.stdout)
-    device=cli("pair","127.0.0.1",code="".join(re.findall(r"\d",line)))["device"]
+    device=cli("pair",code=code)["device"]
     row=cli("devices")["details"][device]
     assert row["hostname"] and row["last_seen"] and row["paired_at"]
     assert cli("devices","--probe")["details"][device]["status"]=="online"
@@ -80,7 +80,7 @@ Write-Output "done $($args[0])"
         assert cli("run",device,"--powershell",str(ps),"--timeout","1",fail=True)["timed_out"]
     registry=home/"devices.json"
     initial=registry.read_bytes()
-    registry.write_text(json.dumps({device:"paired://127.0.0.1/00000000-0000-4000-8000-000000000001"}))
+    registry.write_text(json.dumps({device:"paired://iroh-0000000000000000000000000000000000000000000000000000000000000000/00000000-0000-4000-8000-000000000001"}))
     assert "Pairing changed" in cli("mcp","status")["profiles"]["agent-codex"]["issue"]
     a.call("inspect_machine",device=device,fail=True)
     registry.write_text("{}")

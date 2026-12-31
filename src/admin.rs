@@ -1,4 +1,4 @@
-//! Explicit, local elevation for a single receiver. Never open the ordinary
+//! Explicit, local elevation for a single Anywhere receiver. Never open the ordinary
 //! local IPC endpoint or reuse standard device trust in an elevated session.
 use super::*;
 use std::io::IsTerminal;
@@ -9,6 +9,7 @@ fn elevated() -> Result<bool> {
     // SAFETY: geteuid has no preconditions.
     Ok(unsafe { libc::geteuid() } == 0)
 }
+
 #[cfg(windows)]
 fn elevated() -> Result<bool> {
     let status = setup::powershell().arg(r"
@@ -23,32 +24,22 @@ fn elevated() -> Result<bool> {
     Ok(status.success())
 }
 
-fn elevate(online: bool) -> Result<Value> {
+fn elevate() -> Result<Value> {
     let exe = std::env::current_exe()?;
     #[cfg(unix)]
-    let status = {
-        let mut cmd = Command::new("/usr/bin/sudo");
-        cmd.arg("-H")
-            .arg("--")
-            .arg(exe)
-            .args(["receive", "--admin"]);
-        if online {
-            cmd.arg("--anywhere");
-        }
-        cmd.status()?
-    };
+    let status = Command::new("/usr/bin/sudo")
+        .arg("-H")
+        .arg("--")
+        .arg(exe)
+        .args(["receive", "--admin"])
+        .status()?;
     #[cfg(windows)]
     let status = {
         let exe = exe.to_str().context("Invalid Relay path")?;
-        let args = if online {
-            "receive --admin --anywhere"
+        let args = if runtime::permitted() {
+            "receive --admin --allow-visible"
         } else {
             "receive --admin"
-        };
-        let args = if runtime::permitted() {
-            format!("{args} --allow-visible")
-        } else {
-            args.to_owned()
         };
         let script = format!(
             r"
@@ -71,27 +62,23 @@ fn elevate(online: bool) -> Result<Value> {
     Ok(Value::Null)
 }
 
-pub fn receive(loopback: bool, online: bool, admin: bool) -> Result<Value> {
-    if loopback {
-        return pair::receive(true, false, false);
-    }
+pub fn receive(admin: bool) -> Result<Value> {
     if !elevated()? {
         if !admin {
-            return pair::receive(false, online, false);
+            return pair::receive(false);
         }
         ensure!(
             io::stdin().is_terminal(),
             "Request administrator access from an interactive terminal"
         );
-        return elevate(online);
+        return elevate();
     }
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "Start the elevated receiver in an interactive terminal"
     );
-    let mode = if online { "Anywhere" } else { "Local network" };
     if menu::choose(
-        &format!("Administrator / {mode} / New pairing required"),
+        "Administrator  /  Anywhere  /  New pairing required",
         &[
             ("Cancel", "Use a non-elevated terminal for standard access"),
             (
@@ -120,7 +107,7 @@ pub fn receive(loopback: bool, online: bool, admin: bool) -> Result<Value> {
         .set(dir.path().to_owned())
         .map_err(|_| anyhow::anyhow!("Already elevated"))?;
     eprintln!("  ADMINISTRATOR · Full system access · Pair again after restart");
-    let result = pair::receive(false, online, true);
+    let result = pair::receive(true);
     if let Err(err) = &result {
         eprintln!("  Receiver failed: {err:#}. Press Enter to close.");
         let _ = io::stdin().read_line(&mut String::new());

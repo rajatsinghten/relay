@@ -2,7 +2,7 @@
 
 Let’s run one command on a Windows PC from a Mac. You’ll see the PC’s name appear in your Mac terminal. You can do this even if the computers are on different Wi-Fi networks.
 
-This example uses a Windows x64 PC and an Apple silicon Mac with internet access. For Linux or an offline network, see [connection options](Connection-options.md). You can skip SSH and agent setup for this test.
+This example uses a Windows x64 PC and an Apple silicon Mac with internet access. For Linux or reconnecting later, see [connection options](Connection-options.md).
 
 ## Download both apps first
 
@@ -11,7 +11,7 @@ Open [Relay releases](https://github.com/rajatsinghten/relay/releases) on each c
 ## 1. Start on the Windows PC
 
 1. Double-click `relay.exe` and choose **Install for me**. Use the arrow keys to move and Enter to select.
-2. Choose **Serve → Standard user → Anywhere**.
+2. Choose **Serve → Standard user**.
 3. At **Visible desktop launches**, choose **Off**. You’ll see the command output on your Mac.
 
 A one-time code beginning with `R6-` appears. Leave this window open. Copy the whole code to your Mac privately. **Anyone who pairs can run commands as your Windows user.**
@@ -20,7 +20,7 @@ A one-time code beginning with `R6-` appears. Leave this window open. Copy the w
 
 1. Double-click the archive in Finder. Open Terminal, type `cd ` including the space, drag the extracted folder into Terminal and press Return.
 2. Run `sh install.sh`. When Relay opens, choose **Connect → Pair new PC**.
-3. Paste the whole code at the first prompt and press Return. With **Anywhere**, you don’t need an IP address.
+3. Paste the whole code at the prompt and press Return.
 
 If the code expires while you’re installing, type **P** and press Enter in the Windows Relay window to get a new one.
 

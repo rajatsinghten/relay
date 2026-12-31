@@ -82,7 +82,6 @@ pub fn run(req: Request, input: Option<PathBuf>) -> Result<Value> {
     let source = || input.as_deref().context("Missing upload");
     let changed = |path: String| Ok(json!({"path":path,"changed":true}));
     match req.action {
-        Catalog => extensions::catalog(),
         Probe { path: p } => crate::sync::probe(&path(&p)?),
         Wasm { value } => sandbox::evaluate(&fs::read(source()?)?, value),
         TmuxList => extensions::capture(None),

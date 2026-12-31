@@ -72,7 +72,7 @@ relay sync ./app 'DEVICE:~/relay-sync' --watch
 - **What changes?** Relay copies new or updated files one way. Deleting a file locally leaves the remote copy in place. Watch mode checks again two seconds after each pass.
 - **What if both copies changed?** Relay stops on a conflict. Compare the two versions before trying again. Files copied earlier in the pass stay updated.
 - **What gets skipped?** Sync skips common dependency and cache folders and some secrets, including `.env` variants. Check the dry run yourself. Symbolic links and special files stop the sync.
-- **Where can I sync?** The parent directory must exist. For a local destination use an absolute path. For restricted Linux access use a path relative to a durable grant.
+- **Where can I sync?** The parent directory must exist. For a local destination use an absolute path.
 
 ## Show a Windows console
 
@@ -84,16 +84,14 @@ relay exec DEVICE --visible -- hostname.exe
 
 For MCP set `visible` to `true` on `run_script` or `execute_command` with argv. A successful launch returns the console PID, session ID and window handle. The console stays open. The receipt confirms launch only. Use regular execution for captured output and exit status. Session 0, noninteractive desktops and console hosts without a verifiable visible window are unsupported. This option does not restrict what full account commands can launch.
 
-## Restricted files and sandboxed computation
+## Sandboxed computation
 
-On Linux, `relay gate` accepts requests from a dedicated SSH account. Follow the [deployment guide](https://github.com/rajatsinghten/relay/blob/main/SECURITY.md) to configure the forced command and file root. The owner uses `relay grant` to select the directory, access level, approval policy and duration. Use `relay grants` to inspect active grants and `relay approvals` to review pending requests.
-
-For a device named `limited` with a grant that includes `--wasm`, run a local WebAssembly module on the target with the following command.
+Run a local WebAssembly module on a paired device with the following command.
 
 ```sh
-relay sandbox limited ./module.wasm --value 42
+relay sandbox DEVICE ./module.wasm --value 42
 ```
 
-The module must export `run(i32) -> i32` and have no imports. Relay limits execution to one million fuel units and 16 MiB of linear memory. Native shells and scripts require a trusted receiver.
+The module must export `run(i32) -> i32` and have no imports. Relay limits execution to one million fuel units and 16 MiB of linear memory.
 
 [Back to the Relay wiki](Home.md)

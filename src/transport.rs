@@ -2,8 +2,10 @@ use super::*;
 use interprocess::TryClone;
 use interprocess::local_socket::{ListenerOptions, Stream, prelude::*};
 use std::io::{BufRead, IsTerminal};
+
 pub const VERSION: u64 = 2;
 const LIMIT: usize = 1024 * 1024;
+
 pub fn send(w: &mut impl Write, v: &impl Serialize) -> Result<()> {
     let data = serde_json::to_vec(v)?;
     ensure!(data.len() <= LIMIT, "Frame too large");
@@ -12,6 +14,7 @@ pub fn send(w: &mut impl Write, v: &impl Serialize) -> Result<()> {
     w.flush()?;
     Ok(())
 }
+
 pub fn recv<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> Result<T> {
     let mut len = [0; 4];
     r.read_exact(&mut len)
@@ -22,6 +25,7 @@ pub fn recv<T: serde::de::DeserializeOwned>(r: &mut impl Read) -> Result<T> {
     r.read_exact(&mut buf)?;
     Ok(serde_json::from_slice(&buf)?)
 }
+
 fn name(id: String) -> Result<interprocess::local_socket::Name<'static>> {
     #[cfg(windows)]
     {
@@ -34,43 +38,18 @@ fn name(id: String) -> Result<interprocess::local_socket::Name<'static>> {
             .to_fs_name::<interprocess::local_socket::GenericFilePath>()?)
     }
 }
+
 fn socket() -> Result<Stream> {
     let id = fs::read_to_string(home()?.join("endpoint"))
-        .context("RECEIVER_OFFLINE: start relay serve")?;
-    Stream::connect(name(id)?).context("RECEIVER_OFFLINE: start relay serve")
+        .context("RECEIVER_OFFLINE: start relay receive")?;
+    Stream::connect(name(id)?).context("RECEIVER_OFFLINE: start relay receive")
 }
-pub fn bridge() -> Result<Value> {
-    let mut conn = socket()?;
-    let mut input = conn.try_clone()?;
-    std::thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut input);
-        // Wake a waiting viewer without leaving unread bytes on detach.
-        // Linux resets a socket closed with pending input, losing a clean EOF.
-        #[cfg(unix)]
-        {
-            let Stream::UdSocket(socket) = input;
-            let _ = socket.inner().shutdown(std::net::Shutdown::Write);
-        }
-        // Named pipes have no half-close. Wake the reader with an empty frame.
-        #[cfg(windows)]
-        let _ = input.write_all(&0_u32.to_be_bytes());
-    });
-    let mut out = io::stdout().lock();
-    let mut buf = [0; 16384];
-    loop {
-        let n = conn.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        out.write_all(&buf[..n])?;
-        out.flush()?;
-    }
-    Ok(Value::Null)
-}
+
 pub fn serve(auto: bool) -> Result<Value> {
     serve_with(auto, None)
 }
-pub fn serve_with(auto: bool, network: Option<pair::Listener>) -> Result<Value> {
+
+pub fn serve_with(auto: bool, endpoint: Option<iroh::Endpoint>) -> Result<Value> {
     ensure!(
         auto || io::stdin().is_terminal(),
         "Interactive terminal required for approval"
@@ -114,10 +93,10 @@ pub fn serve_with(auto: bool, network: Option<pair::Listener>) -> Result<Value> 
         .create_sync()?;
     fs::write(dir.join("endpoint"), id)?;
     eprintln!("Relay ready. Trusted full-account access. Auto approval: {auto}");
-    if let Some(network) = network {
-        pair::start(network)?;
+    if let Some(ep) = endpoint {
+        pair::start(ep)?;
     } else {
-        let _ = fs::remove_file(dir.join("pair-address"));
+        let _ = fs::remove_file(dir.join("pair-mode"));
     }
     for conn in listener.incoming() {
         let conn = conn?;
@@ -126,6 +105,7 @@ pub fn serve_with(auto: bool, network: Option<pair::Listener>) -> Result<Value> 
     }
     Ok(Value::Null)
 }
+
 pub fn handle(mut conn: impl Read + Write, auto: bool, audit: &Path) {
     let mut label = "handshake";
     let result = respond(&mut conn, auto, &mut label);
@@ -138,10 +118,11 @@ pub fn handle(mut conn: impl Read + Write, auto: bool, audit: &Path) {
         let _ = writeln!(log, "{event}");
     }
 }
+
 fn respond(conn: &mut (impl Read + Write), auto: bool, label: &mut &'static str) -> Result<()> {
     send(
         conn,
-        &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect","jobs","pty","forward","wasm","sync","catalog"]}),
+        &json!({"version":VERSION,"os":std::env::consts::OS,"capabilities":["exec","files","scripts","inspect","jobs","pty","forward","wasm","sync"]}),
     )?;
     let version: u64 = recv(conn)?;
     ensure!(version == VERSION, "Incompatible protocol");
@@ -257,16 +238,7 @@ fn respond(conn: &mut (impl Read + Write), auto: bool, label: &mut &'static str)
     }
     Ok(())
 }
-pub fn validate(s: &str) -> Result<()> {
-    ensure!(
-        !s.is_empty()
-            && !s.starts_with('-')
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-@:%".contains(&b)),
-        "Invalid SSH destination"
-    );
-    Ok(())
-}
+
 pub fn call(
     device: &str,
     action: Op,
@@ -294,50 +266,25 @@ pub fn call(
     } else {
         let map = profiles()?;
         let host = map.get(device).context("Unknown device")?;
-        if pair::paired(host) {
-            let mut ch = pair::connect(host, 0).with_context(|| inventory::hint(device))?;
-            let mut writer = ch.writer()?;
-            let inspecting = matches!(req.action, Op::Inspect { .. });
-            let value = exchange(&mut ch, &mut writer, req, input, output)?;
-            if let Err(e) = inventory::record(device, host, inspecting.then_some(&value)) {
-                eprintln!("Relay device metadata: {e:#}")
-            }
-            value
-        } else {
-            validate(host)?;
-            let (mut ssh, bridge) = extensions::ssh(device, host)?;
-            let mut child = ssh
-                .args(["-oClearAllForwardings=yes", "--", host, bridge])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .context("Start OpenSSH")?;
-            let response = exchange(
-                &mut child.stdout.take().unwrap(),
-                &mut child.stdin.take().unwrap(),
-                req,
-                input,
-                output,
-            );
-            if response.is_err() {
-                let _ = child.kill();
-            }
-            let status = child.wait()?;
-            let result = response.context(
-                "SSH exchange failed. Check route, verified host key, credentials and receiver",
-            )?;
-            ensure!(
-                status.success(),
-                "SSH closed abnormally. Check outcome before retrying"
-            );
-            result
+        ensure!(
+            pair::paired(host),
+            "Unsupported device route for {device}. Pair again with relay pair"
+        );
+        let mut ch = pair::connect(host, 0).with_context(|| inventory::hint(device))?;
+        let mut writer = ch.writer()?;
+        let inspecting = matches!(req.action, Op::Inspect { .. });
+        let value = exchange(&mut ch, &mut writer, req, input, output)?;
+        if let Err(e) = inventory::record(device, host, inspecting.then_some(&value)) {
+            eprintln!("Relay device metadata: {e:#}")
         }
+        value
     };
     if !result.is_null() {
         result["device"] = json!(device);
     }
     Ok(result)
 }
+
 pub fn response(r: &mut impl Read) -> Result<Value> {
     let v: Value = recv(r)?;
     if let Some(e) = v["error"].as_str() {
@@ -345,6 +292,7 @@ pub fn response(r: &mut impl Read) -> Result<Value> {
     }
     Ok(v)
 }
+
 fn exchange(
     r: &mut impl Read,
     w: &mut impl Write,
@@ -379,6 +327,7 @@ fn exchange(
         Ok(result)
     }
 }
+
 pub fn socket_ready() -> bool {
     socket().is_ok()
 }

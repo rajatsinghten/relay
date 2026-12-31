@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
     home=Path(tmp)/"controller"
     os.environ["RELAY_HOME"]=str(home)
     def start():
-        p=subprocess.Popen([exe,"receive","--anywhere"],env=dict(os.environ,RELAY_HOME=str(Path(tmp)/"server")),
+        p=subprocess.Popen([exe,"receive"],env=dict(os.environ,RELAY_HOME=str(Path(tmp)/"server")),
                            stdin=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         stack.callback(p.wait)
         stack.callback(p.kill)

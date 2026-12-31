@@ -14,21 +14,17 @@ mod anywhere;
 mod extensions;
 mod files;
 mod forward;
-#[cfg(target_os = "linux")]
-mod gate;
-mod grants;
 #[cfg(any(windows, test))]
 mod install_log;
 mod inventory;
 mod jobs;
-mod login;
 mod mcp;
 mod menu;
 mod onboarding;
 mod pair;
 mod runtime;
 mod sandbox;
-mod service;
+#[cfg(windows)]
 mod setup;
 mod sync;
 mod terminal;
@@ -51,25 +47,6 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Cmd {
-    /// Authorize a dedicated, forced-command Linux UID.
-    Grant(grants::Options),
-    Grants,
-    Approvals,
-    Approve {
-        id: uuid::Uuid,
-    },
-    Deny {
-        id: uuid::Uuid,
-    },
-    Revoke {
-        id: uuid::Uuid,
-    },
-    Gate,
-    #[command(hide = true)]
-    Restricted {
-        #[arg(long)]
-        owner: u32,
-    },
     /// Run an import-free WebAssembly module exporting run(i32) -> i32.
     Sandbox {
         device: String,
@@ -94,16 +71,6 @@ enum Cmd {
     Tmux {
         #[command(subcommand)]
         action: extensions::Tmux,
-    },
-    Discover {
-        via: String,
-    },
-    Route {
-        device: String,
-        #[arg(long, conflicts_with = "clear")]
-        fallback: Option<String>,
-        #[arg(long)]
-        clear: bool,
     },
 
     Sessions {
@@ -139,10 +106,6 @@ enum Cmd {
         #[arg(long)]
         shell: Option<String>,
     },
-    Service {
-        #[command(subcommand)]
-        action: service::Action,
-    },
     Forward {
         device: String,
         port: u16,
@@ -156,24 +119,12 @@ enum Cmd {
         profile: Option<String>,
     },
 
-    /// Check or install OpenSSH interactively.
-    Setup,
-    /// Start the receiver. Only for trusted full-account SSH users.
+    /// Start a local-only receiver for this computer.
     Serve {
         #[arg(long)]
         allow_visible: bool,
         #[arg(long)]
         auto: bool,
-    },
-    #[command(hide = true)]
-    Bridge {
-        #[arg(long)]
-        stdio: bool,
-    },
-    Add {
-        name: String,
-        #[arg(long)]
-        ssh: String,
     },
     Remove {
         name: String,
@@ -182,33 +133,17 @@ enum Cmd {
         #[arg(long)]
         probe: bool,
     },
-    /// Paste an Anywhere code at the prompt, or supply the LAN address.
+    /// Pair with an Anywhere receiver using its one-time code.
     Pair {
-        address: Option<String>,
+        code: Option<String>,
     },
-    /// Allow full-account requests from paired devices until stopped.
+    /// Accept Anywhere connections over Iroh until stopped.
     Receive {
-        #[arg(long)]
-        loopback: bool,
-        /// Connect across networks via Iroh discovery and encrypted relays.
-        #[arg(long, conflicts_with = "loopback")]
-        anywhere: bool,
         /// Request a separate elevated session with fresh pairing.
-        #[arg(long, conflicts_with = "loopback")]
+        #[arg(long)]
         admin: bool,
         #[arg(long)]
         allow_visible: bool,
-    },
-    /// Authenticate once via OpenSSH for CLI and MCP (macOS/Linux).
-    Login {
-        device: String,
-        /// Use the per-user Windows installer under LOCALAPPDATA (cmd.exe).
-        #[arg(long)]
-        windows: bool,
-    },
-    /// End the shared SSH connection, including active channels.
-    Logout {
-        device: String,
     },
     Connect {
         device: String,
@@ -336,7 +271,6 @@ struct Search {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
-    Catalog,
     Probe {
         path: String,
     },
@@ -477,7 +411,7 @@ fn profiles() -> Result<BTreeMap<String, String>> {
     serde_json::from_slice(&fs::read(&p).with_context(|| format!("Cannot read {}", p.display()))?)
         .with_context(|| format!("Invalid device registry {}", p.display()))
 }
-fn profile(name: String, ssh: Option<String>) -> Result<Value> {
+fn profile(name: String) -> Result<Value> {
     ensure!(
         !name.is_empty()
             && name != "local"
@@ -487,21 +421,10 @@ fn profile(name: String, ssh: Option<String>) -> Result<Value> {
         "Invalid or reserved alias"
     );
     let mut map = profiles()?;
-    if let Some(s) = ssh {
-        transport::validate(&s)?;
-        ensure!(
-            map.insert(name.clone(), s).is_none(),
-            "Alias already registered"
-        );
-    } else {
-        if let Some(host) = map.get(&name).filter(|h| pair::paired(h)) {
-            pair::forget(host)?;
-        } else {
-            #[cfg(unix)]
-            login::session(&name, None)?;
-        }
-        map.remove(&name).context("Unknown alias")?;
+    if let Some(host) = map.get(&name).filter(|h| pair::paired(h)) {
+        pair::forget(host)?;
     }
+    map.remove(&name).context("Unknown alias")?;
     save_profiles(&map)?;
     Ok(json!({"device":name,"updated":true}))
 }
@@ -523,18 +446,6 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
     let mut input = None;
     let mut output = None;
     let (device, action) = match cmd {
-        Grant(opts) => return grants::grant(opts),
-        Grants => return grants::list(false),
-        Approvals => return grants::list(true),
-        Approve { id } => return grants::decide(id, true),
-        Deny { id } => return grants::decide(id, false),
-        Revoke { id } => return grants::revoke(id),
-        #[cfg(target_os = "linux")]
-        Gate => return gate::serve(),
-        #[cfg(target_os = "linux")]
-        Restricted { owner } => return gate::bridge(owner),
-        #[cfg(not(target_os = "linux"))]
-        Gate | Restricted { .. } => bail!("Restricted hosting requires Linux"),
         Sandbox {
             device,
             module,
@@ -555,12 +466,6 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
         } => return sync::run(source, &destination, dry_run, watch),
         Dashboard { device } => return extensions::dashboard(&device),
         Tmux { action } => return extensions::tmux(action),
-        Discover { via } => return extensions::discover(&via),
-        Route {
-            device,
-            fallback,
-            clear,
-        } => return extensions::route(&device, fallback, clear),
         Mcp { profile, action } => {
             return match action {
                 None => mcp::serve(profile),
@@ -572,7 +477,6 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             port,
             local_port,
         } => return forward::cli(device, port, local_port.unwrap_or(port)),
-        Service { action } => return service::run(action),
         Session { action } => return terminal::session(action),
         Sessions { device } => {
             return terminal::call(&device, jobs::Action::List { terminals: true });
@@ -600,7 +504,6 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             )?;
             return terminal::attach("local".into(), name, 0);
         }
-        Setup => return menu::setup_menu(),
         Serve {
             auto,
             allow_visible,
@@ -608,19 +511,15 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             runtime::permit(allow_visible);
             return transport::serve(auto);
         }
-        Bridge { stdio: true } => return transport::bridge(),
-        Bridge { .. } => bail!("Expected --stdio"),
-        Pair { address } => {
-            return Ok(json!({"device":pair::ask(address)?,"connected":true}));
+        Pair { code } => {
+            return Ok(json!({"device":pair::ask(code)?,"connected":true}));
         }
         Receive {
-            loopback,
-            anywhere,
             admin,
             allow_visible,
         } => {
             runtime::permit(allow_visible);
-            return admin::receive(loopback, anywhere, admin);
+            return admin::receive(admin);
         }
         Devices { probe } => {
             return if json {
@@ -629,10 +528,7 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
                 inventory::display(probe)
             };
         }
-        Add { name, ssh } => return profile(name, Some(ssh)),
-        Remove { name } => return profile(name, None),
-        Login { device, windows } => return login::session(&device, Some(windows)),
-        Logout { device } => return login::session(&device, None),
+        Remove { name } => return profile(name),
         Connect { device } | Doctor { device } => (device, Op::Inspect { hardware: false }),
         Inspect { device, hardware } => (device, Op::Inspect { hardware }),
         Exec {

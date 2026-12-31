@@ -144,7 +144,7 @@ pub fn bind() -> Result<Endpoint> {
             Ok(ep)
         })
         .await
-        .context("Discovery unavailable. Check internet access or choose Local network")?
+        .context("Discovery unavailable. Check your internet connection")?
     })
 }
 pub fn listen(ep: Endpoint, handle: impl Fn(TcpStream) + Send + Sync + 'static) {

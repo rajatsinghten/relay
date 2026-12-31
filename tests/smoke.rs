@@ -49,9 +49,7 @@ fn controller_receiver() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    call(&["add", "bad", "--ssh=-x"], 1);
-    call(&["add", "test", "--ssh", "example.org"], 0);
-    call(&["remove", "test"], 0);
+    call(&["remove", "missing"], 1);
     call(&["exec", "unknown", "--", "whoami"], 1);
     assert_eq!(call(&["doctor", "local"], 0)["protocol"]["version"], 2);
     let script = "import sys; print(sys.argv[1]); print('oops',file=sys.stderr);sys.exit(7)";

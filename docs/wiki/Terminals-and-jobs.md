@@ -34,7 +34,7 @@ If a development server is already listening on port 5173 on the receiver, run t
 relay forward DEVICE 5173 --local-port 5173
 ```
 
-Open http://127.0.0.1:5173 on the controller. Relay listens on the controller’s loopback interface. Paired devices carry traffic through the encrypted connection. SSH destinations use OpenSSH and require TCP forwarding permission. Choose local port 0 for an available port. Ctrl+C closes the CLI listener. For `local`, choose a different local port. A successful bind does not prove the remote app is ready. Other local users may also access the listener.
+Open http://127.0.0.1:5173 on the controller. Relay listens on the controller’s loopback interface and carries traffic through the encrypted Iroh connection. Choose local port 0 for an available port. Ctrl+C closes the CLI listener. For `local`, choose a different local port. A successful bind does not prove the remote app is ready. Other local users may also access the listener.
 
 ## Manage named terminals from the CLI
 
@@ -56,7 +56,7 @@ On the receiver, open a second terminal and watch with `relay attach local:app` 
 
 ## Dashboard and tmux
 
-Run `relay dashboard DEVICE` for the registered device inventory, remote jobs, remote terminals, local owner grants and local approvals. Use Tab or arrow keys to navigate, d for details, r to refresh and q to quit. Administrative decisions use the separate owner CLI.
+Run `relay dashboard DEVICE` for the registered device inventory, remote jobs, and remote terminals. Use Tab or arrow keys to navigate, d for details, r to refresh and q to quit.
 
 On a Linux receiver with tmux installed, `relay tmux list DEVICE` and `relay tmux capture DEVICE '%0'` inspect the default tmux server. Existing third-party panes support read-only snapshots because Relay cannot mediate input from their other clients. For interactive control, `relay tmux create DEVICE --name review` starts a new isolated tmux server inside a managed PTY. Use `relay attach DEVICE:review` and the normal session commands. Detach using Ctrl+] to keep the managed session active. Stopping the managed client also shuts down its private tmux server.
 

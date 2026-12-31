@@ -9,12 +9,15 @@ use std::{
     thread,
     time::Duration,
 };
+
 type Connections = Arc<Mutex<Vec<std::sync::Weak<TcpStream>>>>;
+
 pub struct Forward {
     pub port: u16,
     done: Arc<AtomicBool>,
     sockets: Connections,
 }
+
 impl Drop for Forward {
     fn drop(&mut self) {
         self.done.store(true, Ordering::Release);
@@ -29,38 +32,24 @@ impl Drop for Forward {
         }
     }
 }
-fn tunnel(client: Arc<TcpStream>, host: Option<(String, String)>, port: u16) -> Result<()> {
+
+fn tunnel(client: Arc<TcpStream>, host: Option<String>, port: u16) -> Result<()> {
     let mut output = client.as_ref();
     let peer = client.clone();
-    if let Some((device, host)) = host {
-        if pair::paired(&host) {
-            return pair::tunnel(pair::connect(&host, port)?, client);
-        }
-        let mut child = extensions::ssh(&device, &host)?
-            .0
-            .args(["-W", &format!("127.0.0.1:{port}"), "--", &host])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut stdin = child.stdin.take().unwrap();
-        thread::spawn(move || {
-            let _ = io::copy(&mut peer.as_ref(), &mut stdin);
-        });
-        let _ = io::copy(&mut child.stdout.take().unwrap(), &mut output);
-        let _ = child.kill();
-        let _ = child.wait();
-    } else {
-        let mut remote = TcpStream::connect(("127.0.0.1", port))?;
-        let mut other = remote.try_clone()?;
-        thread::spawn(move || {
-            let _ = io::copy(&mut peer.as_ref(), &mut other);
-            let _ = other.shutdown(Shutdown::Write);
-        });
-        let _ = io::copy(&mut remote, &mut output);
+    if let Some(host) = host {
+        return pair::tunnel(pair::connect(&host, port)?, client);
     }
+    let mut remote = TcpStream::connect(("127.0.0.1", port))?;
+    let mut other = remote.try_clone()?;
+    thread::spawn(move || {
+        let _ = io::copy(&mut peer.as_ref(), &mut other);
+        let _ = other.shutdown(Shutdown::Write);
+    });
+    let _ = io::copy(&mut remote, &mut output);
     let _ = client.shutdown(Shutdown::Both);
     Ok(())
 }
+
 pub fn open(d: &str, port: u16, local: u16) -> Result<Forward> {
     ensure!(port > 0, "Invalid destination port");
     let listener = TcpListener::bind(("127.0.0.1", local))?;
@@ -73,10 +62,11 @@ pub fn open(d: &str, port: u16, local: u16) -> Result<Forward> {
         None
     } else {
         let host = profiles()?.remove(d).context("Unknown device")?;
-        if !pair::paired(&host) {
-            transport::validate(&host)?;
-        }
-        Some((d.to_owned(), host))
+        ensure!(
+            pair::paired(&host),
+            "Unsupported device route for {d}. Pair again with relay pair"
+        );
+        Some(host)
     };
     transport::call(d, Op::Forward { port }, 120, None, None)?;
     listener.set_nonblocking(true)?;
@@ -118,6 +108,7 @@ pub fn open(d: &str, port: u16, local: u16) -> Result<Forward> {
     });
     Ok(f)
 }
+
 pub fn cli(d: String, port: u16, local: u16) -> Result<Value> {
     let f = open(&d, port, local)?;
     let (tx, rx) = std::sync::mpsc::channel();

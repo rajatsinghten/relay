@@ -1,54 +1,28 @@
-//! LAN and Anywhere pairing. SPAKE2 protects the short code. Noise gives every session
+//! Iroh Anywhere pairing. SPAKE2 protects the one-time code. Noise gives every session
 //! fresh keys and authenticates both peers before dispatching any request.
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use iroh::EndpointId;
 use spake2::{Ed25519Group, Identity, Password, Spake2};
-use std::io::BufRead;
 use std::{
-    io::Cursor,
-    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
+    io::{BufRead, Cursor},
+    net::{Shutdown, TcpStream},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
 
-#[derive(Clone, Copy)]
-enum Target {
-    Lan(Ipv4Addr),
-    Anywhere(EndpointId),
-}
-impl Target {
-    fn open(self) -> Result<TcpStream> {
-        match self {
-            Self::Lan(ip) => dial(ip),
-            Self::Anywhere(id) => {
-                let s = anywhere::dial(id)?;
-                setup(&s)?;
-                Ok(s)
-            }
-        }
-    }
-}
-pub enum Listener {
-    Lan(TcpListener),
-    Anywhere(iroh::Endpoint),
-}
-static INTERNET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-fn trust_prefix() -> &'static str {
-    if INTERNET.get() == Some(&true) {
-        "internet-trusted"
-    } else {
-        "trusted"
-    }
-}
-
-const PORT: u16 = 47821;
 const TIMEOUT: Duration = Duration::from_secs(8);
-const PREFIX: &str = "paired://";
+const PREFIX: &str = "paired://iroh-";
 const PROTOCOL: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 type Key = [u8; 32];
+
+fn open(id: EndpointId) -> Result<TcpStream> {
+    let s = anywhere::dial(id)?;
+    setup(&s)?;
+    Ok(s)
+}
 
 fn packet(s: &mut TcpStream, max: usize) -> io::Result<Vec<u8>> {
     let mut len = [0; 2];
@@ -61,11 +35,13 @@ fn packet(s: &mut TcpStream, max: usize) -> io::Result<Vec<u8>> {
     s.read_exact(&mut data)?;
     Ok(data)
 }
+
 fn put(s: &mut TcpStream, data: &[u8]) -> io::Result<()> {
     let n = u16::try_from(data.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     s.write_all(&n.to_be_bytes())?;
     s.write_all(data)
 }
+
 fn pair_secret(code: &str, elevated: bool) -> String {
     if elevated {
         format!("ADMIN-{code}")
@@ -73,6 +49,7 @@ fn pair_secret(code: &str, elevated: bool) -> String {
         code.to_string()
     }
 }
+
 fn pake(s: &mut TcpStream, client: bool, code: &str) -> Result<Key> {
     let a = Identity::new(b"Relay controller v1");
     let b = Identity::new(b"Relay receiver v1");
@@ -96,6 +73,7 @@ pub struct Channel {
     state: Arc<Mutex<snow::TransportState>>,
     pending: Cursor<Vec<u8>>,
 }
+
 impl Channel {
     pub fn writer(&self) -> Result<Self> {
         Ok(Self {
@@ -104,6 +82,7 @@ impl Channel {
             pending: Cursor::default(),
         })
     }
+
     fn secure(mut s: TcpStream, client: bool, key: &Key, header: &[u8]) -> Result<Self> {
         let builder = snow::Builder::new(PROTOCOL.parse()?)
             .prologue(header)?
@@ -131,12 +110,14 @@ impl Channel {
             pending: Cursor::default(),
         })
     }
+
     fn active(&self) -> Result<()> {
         self.s.set_read_timeout(None)?;
         self.s.set_write_timeout(Some(Duration::from_secs(120)))?;
         Ok(())
     }
 }
+
 impl Read for Channel {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if out.is_empty() {
@@ -157,6 +138,7 @@ impl Read for Channel {
         self.pending.read(out)
     }
 }
+
 impl Write for Channel {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let n = bytes.len().min(60000);
@@ -170,27 +152,28 @@ impl Write for Channel {
         put(&mut self.s, &data[..size])?;
         Ok(n)
     }
+
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
+
 fn setup(s: &TcpStream) -> Result<()> {
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(TIMEOUT))?;
     s.set_write_timeout(Some(TIMEOUT))?;
     Ok(())
 }
+
 fn keyfile(id: Uuid, inbound: bool) -> Result<PathBuf> {
     Ok(home()?.join(format!(
         "{}-{id}.key",
-        if inbound {
-            trust_prefix()
-        } else {
-            "controller"
-        }
+        if inbound { "trusted" } else { "controller" }
     )))
 }
+
 static ADMIN_KEYS: Mutex<BTreeMap<Uuid, Key>> = Mutex::new(BTreeMap::new());
+
 fn save(id: Uuid, inbound: bool, key: &Key) -> Result<()> {
     if inbound && admin::SESSION.get().is_some() {
         ADMIN_KEYS.lock().unwrap().insert(id, *key);
@@ -202,6 +185,7 @@ fn save(id: Uuid, inbound: bool, key: &Key) -> Result<()> {
     temp.persist_noclobber(path)?;
     Ok(())
 }
+
 fn load(id: Uuid, inbound: bool) -> Result<Key> {
     if inbound && admin::SESSION.get().is_some() {
         return ADMIN_KEYS
@@ -216,21 +200,19 @@ fn load(id: Uuid, inbound: bool) -> Result<Key> {
         .try_into()
         .map_err(|_| anyhow::anyhow!("Invalid saved key"))
 }
-fn route(host: &str) -> Result<(Target, Uuid)> {
-    let (ip, id) = host
+
+fn route(host: &str) -> Result<(EndpointId, Uuid)> {
+    let (peer, id) = host
         .strip_prefix(PREFIX)
         .and_then(|s| s.split_once('/'))
         .context("Invalid paired device")?;
-    let dest = if let Some(key) = ip.strip_prefix("iroh-") {
-        Target::Anywhere(key.parse()?)
-    } else {
-        Target::Lan(ip.parse()?)
-    };
-    Ok((dest, id.parse()?))
+    Ok((peer.parse()?, id.parse()?))
 }
+
 pub fn paired(host: &str) -> bool {
     host.starts_with(PREFIX)
 }
+
 pub fn forget(host: &str) -> Result<()> {
     let (_, id) = route(host)?;
     inventory::forget(host)?;
@@ -240,20 +222,14 @@ pub fn forget(host: &str) -> Result<()> {
     }
     Ok(())
 }
-fn dial(ip: Ipv4Addr) -> Result<TcpStream> {
-    let s = TcpStream::connect_timeout(&(ip, PORT).into(), TIMEOUT).with_context(|| {
-        format!("Cannot reach {ip}:{PORT}. Check the receiver, firewall and Wi-Fi isolation")
-    })?;
-    setup(&s)?;
-    Ok(s)
-}
+
 pub fn connect(host: &str, port: u16) -> Result<Channel> {
-    let (ip, id) = route(host)?;
+    let (peer, id) = route(host)?;
     let key = load(id, false)?;
-    let mut s = ip.open()?;
+    let mut s = open(peer)?;
     s.write_all(id.as_bytes())?;
     let mut ch = Channel::secure(s, true, &key, id.as_bytes())
-        .context("Device no longer trusted or address changed. Pair again")?;
+        .context("Device no longer trusted. Pair again")?;
     ch.write_all(&port.to_be_bytes())?;
     let mut ack = [0];
     ch.read_exact(&mut ack)
@@ -262,28 +238,14 @@ pub fn connect(host: &str, port: u16) -> Result<Channel> {
     ch.active()?;
     Ok(ch)
 }
-pub fn enroll(ip: &str, code: &str) -> Result<String> {
-    let ip = ip
-        .parse::<Ipv4Addr>()
-        .context("Enter the receiver IPv4 address")?;
-    let elevated = code.starts_with("ADMIN-");
-    let code = code
-        .strip_prefix("ADMIN-")
-        .unwrap_or(code)
-        .replace([' ', '-'], "");
-    ensure!(
-        code.len() == 10 && code.bytes().all(|b| b.is_ascii_digit()),
-        "Enter the 10-digit Relay code"
-    );
-    enroll_target(Target::Lan(ip), &code, elevated)
-}
-fn enroll_target(target: Target, code: &str, elevated: bool) -> Result<String> {
-    let mut s = target.open()?;
+
+fn enroll(peer: EndpointId, secret: &str, elevated: bool) -> Result<String> {
+    let mut s = open(peer)?;
     let header = [0; 16];
     s.write_all(&header)?;
     let session = (|| -> Result<Channel> {
-        let secret = pair_secret(code, elevated);
-        let key = pake(&mut s, true, &secret)?;
+        let code = pair_secret(secret, elevated);
+        let key = pake(&mut s, true, &code)?;
         Channel::secure(s, true, &key, &header)
     })();
     let mut session = session
@@ -294,16 +256,8 @@ fn enroll_target(target: Target, code: &str, elevated: bool) -> Result<String> {
     session.read_exact(&mut id)?;
     session.read_exact(&mut key)?;
     let id = Uuid::from_bytes(id);
-    let (host, name) = match target {
-        Target::Lan(ip) => (
-            format!("{PREFIX}{ip}/{id}"),
-            format!("pc-{}", ip.to_string().replace('.', "-")),
-        ),
-        Target::Anywhere(peer) => (
-            format!("{PREFIX}iroh-{peer}/{id}"),
-            format!("remote-{}", &peer.to_string()[..12]),
-        ),
-    };
+    let host = format!("{PREFIX}{peer}/{id}");
+    let name = format!("remote-{}", &peer.to_string()[..12]);
     let name = if elevated {
         format!("admin-{name}")
     } else {
@@ -329,49 +283,44 @@ fn enroll_target(target: Target, code: &str, elevated: bool) -> Result<String> {
 }
 
 struct Invitation {
-    code: String,
+    secret: String,
     expires: Instant,
     attempts: u8,
 }
+
 impl Invitation {
     fn new() -> Self {
-        let n = Uuid::new_v4().as_u128() % 10_000_000_000;
         Self {
-            code: format!("{n:010}"),
+            secret: URL_SAFE_NO_PAD.encode(Uuid::new_v4().as_bytes()),
             expires: Instant::now() + Duration::from_secs(300),
             attempts: 0,
         }
     }
-    fn show(&self, target: Target) {
-        let ip = match target {
-            Target::Lan(ip) => ip,
-            Target::Anywhere(peer) => {
-                eprintln!(
-                    "\n  RELAY   /   Anywhere   ·   Full account access\n  Share privately. Single use, valid for 5 minutes.\n  Relay code\n{}\n  P + Enter  New code    R + Enter  Revoke Anywhere and stop    Ctrl+C  Stop",
-                    pair_secret(
-                        &anywhere::ticket(peer, &self.code),
-                        admin::SESSION.get().is_some()
-                    )
-                );
-                return;
-            }
+
+    fn show(&self, peer: EndpointId) {
+        let elevated = admin::SESSION.get().is_some();
+        let access = if elevated {
+            "Administrator access"
+        } else {
+            "Full account access"
         };
+        let banner = menu::BANNER.join("\n  ");
         eprintln!(
-            "\n  RELAY   /   Receive connections\n\n  IP address    {ip}\n  Relay code    {} {}\n\n  Single use · expires in 5 minutes · keep private\n  Paired devices have full account access while serving.\n  P + Enter  New code    R + Enter  Revoke all and stop    Ctrl+C  Stop\n",
-            pair_secret(&self.code[..5], admin::SESSION.get().is_some()),
-            &self.code[5..]
+            "\n  {banner}\n  Anywhere · {access}\n  Share privately. Single use, valid for 5 minutes.\n\n  Relay code\n  {}\n\n  P + Enter  New code    R + Enter  Revoke all and stop    Ctrl+C  Stop\n",
+            pair_secret(&anywhere::ticket(peer, &self.secret), elevated)
         );
     }
 }
+
 type Invite = Arc<Mutex<Option<Invitation>>>;
+
 fn accept(mut s: TcpStream, invite: Invite) -> Result<()> {
     setup(&s)?;
-
     let mut header = [0; 16];
     s.read_exact(&mut header)?;
     let id = Uuid::from_bytes(header);
     if id.is_nil() {
-        let (code, expiry) = {
+        let (secret, expiry) = {
             let mut guard = invite.lock().unwrap();
             let inv = guard.as_mut().context("No active invitation")?;
             ensure!(
@@ -379,10 +328,10 @@ fn accept(mut s: TcpStream, invite: Invite) -> Result<()> {
                 "Invitation unavailable"
             );
             inv.attempts += 1;
-            (inv.code.clone(), inv.expires)
+            (inv.secret.clone(), inv.expires)
         };
-        let secret = pair_secret(&code, admin::SESSION.get().is_some());
-        let key = pake(&mut s, false, &secret)?;
+        let code = pair_secret(&secret, admin::SESSION.get().is_some());
+        let key = pake(&mut s, false, &code)?;
         let mut ch = Channel::secure(s, false, &key, &header)?;
         let mut confirm = [0; 4];
         ch.read_exact(&mut confirm)?;
@@ -429,6 +378,7 @@ fn accept(mut s: TcpStream, invite: Invite) -> Result<()> {
     transport::handle(ch, true, &home()?.join("audit.jsonl"));
     Ok(())
 }
+
 pub fn tunnel(mut chan: Channel, local: Arc<TcpStream>) -> Result<()> {
     let mut writer = chan.writer()?;
     let copy = local.clone();
@@ -441,27 +391,17 @@ pub fn tunnel(mut chan: Channel, local: Arc<TcpStream>) -> Result<()> {
     Ok(())
 }
 
-pub fn address() -> Result<Ipv4Addr> {
-    match local_ip_address::local_ip().context("Connect to a network first")? {
-        std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_loopback() || ip.is_link_local() => {
-            Ok(ip)
-        }
-        _ => bail!("Pairing needs a private IPv4 network. Use SSH for public hosts."),
-    }
-}
-pub fn listen(ip: Ipv4Addr) -> Result<TcpListener> {
-    TcpListener::bind((ip, PORT)).with_context(|| {
-        format!("Cannot listen on {ip}:{PORT}. Check whether another receiver is active")
-    })
-}
 fn trusted() -> Result<Vec<PathBuf>> {
+    if admin::SESSION.get().is_some() {
+        return Ok(vec![]);
+    }
     let mut list = vec![];
     for file in fs::read_dir(home()?)? {
         let file = file?;
         let name = file.file_name();
         let name = name.to_string_lossy();
         if name
-            .strip_prefix(&format!("{}-", trust_prefix()))
+            .strip_prefix("trusted-")
             .and_then(|s| s.strip_suffix(".key"))
             .is_some_and(|s| Uuid::parse_str(s).is_ok())
         {
@@ -470,75 +410,41 @@ fn trusted() -> Result<Vec<PathBuf>> {
     }
     Ok(list)
 }
+
 pub fn status() -> String {
     home()
         .ok()
-        .and_then(|dir| fs::read_to_string(dir.join("pair-address")).ok())
-        .filter(|s| s == "Anywhere" || s.parse::<Ipv4Addr>().is_ok())
-        .map(|ip| format!("Serving on {ip} · P + Enter in the first window for a code"))
-        .unwrap_or_else(|| "Local or SSH receiver already running".into())
+        .and_then(|dir| fs::read_to_string(dir.join("pair-mode")).ok())
+        .filter(|s| s == "Anywhere")
+        .map(|_| "Serving via Anywhere · P + Enter in the first window for a code".into())
+        .unwrap_or_else(|| "Local receiver already running".into())
 }
-pub fn start(listener: Listener) -> Result<()> {
-    let (target, label) = match &listener {
-        Listener::Lan(socket) => {
-            let std::net::IpAddr::V4(ip) = socket.local_addr()?.ip() else {
-                bail!("IPv4 required")
-            };
-            (Target::Lan(ip), ip.to_string())
-        }
-        Listener::Anywhere(ep) => (Target::Anywhere(ep.id()), "Anywhere".into()),
-    };
-    INTERNET
-        .set(matches!(target, Target::Anywhere(_)))
-        .map_err(|_| anyhow::anyhow!("Receiver already active"))?;
-    fs::write(home()?.join("pair-address"), &label)?;
+
+pub fn start(ep: iroh::Endpoint) -> Result<()> {
+    let peer = ep.id();
+    fs::write(home()?.join("pair-mode"), "Anywhere")?;
     let count = trusted()?.len();
     let invite: Invite = Arc::new(Mutex::new(None));
     let control = invite.clone();
     let issue = move || {
-        let mut code = Invitation::new();
-        if matches!(target, Target::Anywhere(_)) {
-            code.code = URL_SAFE_NO_PAD.encode(Uuid::new_v4().as_bytes());
-        }
+        let code = Invitation::new();
         let mut guard = control.lock().unwrap();
-        code.show(target);
+        code.show(peer);
         *guard = Some(code);
     };
     if count == 0 {
-        issue()
+        issue();
     } else {
         eprintln!(
-            "  RELAY   /   {label}   ·   {count} trusted device(s)\n  P + Enter  Pair another    R + Enter  Revoke all and stop    Ctrl+C  Stop"
+            "\n  RELAY   /   Anywhere   ·   {count} trusted device(s)\n  P + Enter  Pair another    R + Enter  Revoke all and stop    Ctrl+C  Stop\n"
         );
     }
     let open = invite.clone();
-    match listener {
-        Listener::Anywhere(ep) => anywhere::listen(ep, move |socket| {
-            if accept(socket, open.clone()).is_err() {
-                eprintln!("  Anywhere handshake failed. Check the code or try again.");
-            }
-        }),
-        Listener::Lan(listener) => {
-            thread::spawn(move || {
-                let slots = Arc::new(());
-                for socket in listener.incoming().flatten() {
-                    if Arc::strong_count(&slots) > 64 {
-                        continue;
-                    }
-                    let permit = slots.clone();
-                    let guard = open.clone();
-                    thread::spawn(move || {
-                        let _permit = permit;
-                        if accept(socket, guard).is_err() {
-                            eprintln!(
-                                "  Connection failed. For an expired or locked code press P then Enter."
-                            );
-                        }
-                    });
-                }
-            });
+    anywhere::listen(ep, move |socket| {
+        if accept(socket, open.clone()).is_err() {
+            eprintln!("  Anywhere handshake failed. Check the code or try again.");
         }
-    }
+    });
     thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             match line.trim().to_ascii_lowercase().as_str() {
@@ -566,58 +472,39 @@ pub fn start(listener: Listener) -> Result<()> {
     Ok(())
 }
 
-pub fn receive(loopback: bool, online: bool, admin: bool) -> Result<Value> {
+pub fn receive(admin: bool) -> Result<Value> {
     if transport::socket_ready() {
         eprintln!(
             "Relay is already running. Use P then Enter in the original pairing window for a new code."
         );
         return Ok(Value::Null);
     }
-    let network = if online {
-        eprintln!("  Connecting to Iroh discovery and relays…");
-        Listener::Anywhere(anywhere::bind()?)
-    } else {
-        let ip = if loopback {
-            Ipv4Addr::LOCALHOST
-        } else {
-            address()?
-        };
-        #[cfg(windows)]
-        if !loopback && !setup::network_access()? {
-            return Ok(Value::Null);
-        }
-        Listener::Lan(listen(ip)?)
-    };
+    eprintln!("  Connecting to Iroh discovery and relays…");
+    let ep = anywhere::bind()?;
     if admin {
         jobs::init()?;
-        start(network)?;
+        start(ep)?;
         loop {
             thread::park();
         }
     }
-    transport::serve_with(true, Some(network))
+    transport::serve_with(true, Some(ep))
 }
 
-pub fn ask(ip: Option<String>) -> Result<String> {
-    let prompt = |title: &str| -> Result<String> {
-        eprint!("  {title}   ");
-        let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
-        Ok(line.trim().into())
+pub fn ask(code: Option<String>) -> Result<String> {
+    let code = match code {
+        Some(code) => code.trim().to_owned(),
+        None => {
+            eprint!("  Relay code   ");
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            line.trim().to_owned()
+        }
     };
-    let ip = match ip {
-        Some(ip) => ip,
-        None => prompt("Anywhere code or LAN IP address")?,
-    };
-    let name = if ip.starts_with(anywhere::PREFIX) || ip.starts_with("ADMIN-R6-") {
-        let (id, secret) = anywhere::parse(ip.strip_prefix("ADMIN-").unwrap_or(&ip))?;
-        eprintln!("  Connecting to Anywhere receiver…");
-        enroll_target(Target::Anywhere(id), secret, ip.starts_with("ADMIN-"))?
-    } else {
-        let code = prompt("Relay code")?;
-        eprintln!("  Connecting to {ip}...");
-        enroll(&ip, &code)?
-    };
+    let elevated = code.starts_with("ADMIN-");
+    let (id, secret) = anywhere::parse(code.strip_prefix("ADMIN-").unwrap_or(&code))?;
+    eprintln!("  Connecting to Anywhere receiver…");
+    let name = enroll(id, secret, elevated)?;
     let info = transport::call(&name, Op::Inspect { hardware: false }, 30, None, None)
         .context("Paired, but the command check failed")?;
     inventory::paired(&name, &info)?;
@@ -627,13 +514,14 @@ pub fn ask(ip: Option<String>) -> Result<String> {
 #[cfg(test)]
 mod pairing_tests {
     use super::*;
+
     #[test]
     fn elevated_code_is_distinct() {
         assert_ne!(
-            pair_secret("1234567890", true),
-            pair_secret("1234567890", false)
+            pair_secret("secret-value", true),
+            pair_secret("secret-value", false)
         );
-        assert_eq!(pair_secret("1234567890", false), "1234567890");
+        assert_eq!(pair_secret("secret-value", false), "secret-value");
     }
 
     #[test]
@@ -656,7 +544,6 @@ mod pairing_tests {
         save(id, true, &[4; 32])?;
         assert_eq!(load(id, true)?, [4; 32]);
         assert!(!keyfile(id, true)?.exists());
-        INTERNET.set(true).unwrap();
         assert!(trusted()?.is_empty());
         Ok(())
     }

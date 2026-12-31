@@ -24,17 +24,11 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: cargo build --locked
-      - run: python tests/pair.py target/debug/relay
-        timeout-minutes: 2
-      - run: python tests/polish.py target/debug/relay
-        timeout-minutes: 4
       - run: python tests/preview.py target/debug/relay
         timeout-minutes: 4
       - if: runner.os != 'Windows'
         run: python tests/takeover.py target/debug/relay
         timeout-minutes: 2
-      - if: runner.os != 'Windows'
-        run: python tests/login.py target/debug/relay
       - run: python tests/extensions.py target/debug/relay
         timeout-minutes: 3
       - if: runner.os != 'Windows'
@@ -43,18 +37,12 @@ jobs:
       - if: runner.os != 'Windows'
         run: python tests/menu.py target/debug/relay
         timeout-minutes: 2
-      - if: runner.os == 'Linux'
-        run: tests/isolation.sh
-        timeout-minutes: 6
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
       - run: cargo build --locked --release
       - run: node packages/npm/pack.mjs
       - run: node packages/npm/test.mjs
-      - if: runner.os != 'Windows'
-        run: python tests/setup.py target/packages/*/
-        timeout-minutes: 2
       - if: runner.os == 'Windows'
         shell: pwsh
         run: ./tests/standalone.ps1
