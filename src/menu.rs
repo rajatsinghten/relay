@@ -553,10 +553,23 @@ fn device_picker() -> Result<Option<String>> {
     if code.is_empty() {
         return Ok(None);
     }
+    let Some(alias_input) = prompt(
+        "Device alias",
+        "Give this computer a friendly name (e.g. windows-pc or home-mac). Letters, numbers, '.', '_' and '-' are allowed. Leave blank for the default name, or press Esc to cancel.",
+        "Alias (optional)",
+        None,
+    )?
+    else {
+        return Ok(None);
+    };
+    let alias = {
+        let trimmed = alias_input.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    };
     let result = with_spinner(
         "Connecting to Anywhere receiver",
         "Verifying pairing code over Iroh…",
-        move || pair::pair_with_info(&code),
+        move || pair::pair_with_info(&code, alias.as_deref()),
     );
     match result {
         Ok((name, info)) => {

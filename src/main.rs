@@ -136,6 +136,9 @@ enum Cmd {
     /// Pair with an Anywhere receiver using its one-time code.
     Pair {
         code: Option<String>,
+        /// Optional friendly name for the paired device.
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Accept Anywhere connections over Iroh until stopped.
     Receive {
@@ -511,8 +514,8 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             runtime::permit(allow_visible);
             return transport::serve(auto);
         }
-        Pair { code } => {
-            return Ok(json!({"device":pair::ask(code)?,"connected":true}));
+        Pair { code, name } => {
+            return Ok(json!({"device":pair::ask(code, name)?,"connected":true}));
         }
         Receive {
             admin,

@@ -239,7 +239,41 @@ pub fn connect(host: &str, port: u16) -> Result<Channel> {
     Ok(ch)
 }
 
-fn enroll(peer: EndpointId, secret: &str, elevated: bool) -> Result<String> {
+fn validate_alias(name: &str) -> Result<()> {
+    ensure!(
+        !name.is_empty()
+            && name != "local"
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
+        "Alias must use only letters, numbers, '.', '_' or '-' (and cannot be 'local')"
+    );
+    Ok(())
+}
+
+fn enroll(
+    peer: EndpointId,
+    secret: &str,
+    elevated: bool,
+    custom_alias: Option<&str>,
+) -> Result<String> {
+    let custom = match custom_alias.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(alias) => {
+            validate_alias(alias)?;
+            let full = if elevated && !alias.starts_with("admin-") {
+                format!("admin-{alias}")
+            } else {
+                alias.to_owned()
+            };
+            let map = profiles()?;
+            ensure!(
+                !map.contains_key(&full),
+                "Alias '{full}' is already in use. Choose another name or remove it first"
+            );
+            Some(full)
+        }
+        None => None,
+    };
     let mut s = open(peer)?;
     let header = [0; 16];
     s.write_all(&header)?;
@@ -257,12 +291,15 @@ fn enroll(peer: EndpointId, secret: &str, elevated: bool) -> Result<String> {
     session.read_exact(&mut key)?;
     let id = Uuid::from_bytes(id);
     let host = format!("{PREFIX}{peer}/{id}");
-    let name = format!("remote-{}", &peer.to_string()[..12]);
-    let name = if elevated {
-        format!("admin-{name}")
-    } else {
-        name
+    let default_name = {
+        let base = format!("remote-{}", &peer.to_string()[..12]);
+        if elevated {
+            format!("admin-{base}")
+        } else {
+            base
+        }
     };
+    let name = custom.unwrap_or(default_name);
     let mut map = profiles()?;
     let old = map.get(&name).cloned();
     ensure!(
@@ -492,30 +529,40 @@ pub fn receive(admin: bool) -> Result<Value> {
     transport::serve_with(true, Some(ep))
 }
 
-pub fn pair_with_info(code: &str) -> Result<(String, Value)> {
-    let code = code.trim();
-    ensure!(!code.is_empty(), "No pairing code entered");
-    let elevated = code.starts_with("ADMIN-");
-    let (id, secret) = anywhere::parse(code.strip_prefix("ADMIN-").unwrap_or(code))?;
-    let name = enroll(id, secret, elevated)?;
+pub fn pair_with_info(code: &str, alias: Option<&str>) -> Result<(String, Value)> {
+    let cleaned: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    ensure!(!cleaned.is_empty(), "No pairing code entered");
+    let elevated = cleaned.starts_with("ADMIN-");
+    let (id, secret) = anywhere::parse(cleaned.strip_prefix("ADMIN-").unwrap_or(&cleaned))?;
+    let name = enroll(id, secret, elevated, alias)?;
     let info = transport::call(&name, Op::Inspect { hardware: false }, 30, None, None)
         .context("Paired, but the command check failed")?;
     inventory::paired(&name, &info)?;
     Ok((name, info))
 }
 
-pub fn ask(code: Option<String>) -> Result<String> {
+pub fn ask(code: Option<String>, alias: Option<String>) -> Result<String> {
     let code = match code {
-        Some(code) => code.trim().to_owned(),
+        Some(code) => code,
         None => {
             eprint!("  Relay code   ");
             let mut line = String::new();
             io::stdin().read_line(&mut line)?;
-            line.trim().to_owned()
+            line
+        }
+    };
+    let alias = match alias {
+        Some(a) => Some(a),
+        None => {
+            eprint!("  Alias (optional, Enter for default)   ");
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            let trimmed = line.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
         }
     };
     eprintln!("  Connecting to Anywhere receiver…");
-    pair_with_info(&code).map(|(name, _)| name)
+    pair_with_info(&code, alias.as_deref()).map(|(name, _)| name)
 }
 
 #[cfg(test)]
@@ -529,6 +576,15 @@ mod pairing_tests {
             pair_secret("secret-value", false)
         );
         assert_eq!(pair_secret("secret-value", false), "secret-value");
+    }
+
+    #[test]
+    fn alias_validation() {
+        assert!(validate_alias("windows-pc").is_ok());
+        assert!(validate_alias("dev_01.home").is_ok());
+        for bad in ["", "local", "bad alias", "foo/bar", "a:b"] {
+            assert!(validate_alias(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
