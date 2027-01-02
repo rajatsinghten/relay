@@ -41,8 +41,9 @@ fn name(id: String) -> Result<interprocess::local_socket::Name<'static>> {
 
 fn socket() -> Result<Stream> {
     let id = fs::read_to_string(home()?.join("endpoint"))
-        .context("RECEIVER_OFFLINE: start relay receive")?;
-    Stream::connect(name(id)?).context("RECEIVER_OFFLINE: start relay receive")
+        .context("RECEIVER_OFFLINE: run relay serve in another terminal for local access")?;
+    Stream::connect(name(id)?)
+        .context("RECEIVER_OFFLINE: run relay serve in another terminal for local access")
 }
 
 pub fn serve(auto: bool) -> Result<Value> {
@@ -265,7 +266,7 @@ pub fn call(
         exchange(&mut s.try_clone()?, &mut s, req, input, output)?
     } else {
         let map = profiles()?;
-        let host = map.get(device).context("Unknown device")?;
+        let host = map.get(device).with_context(||format!("Unknown device {device}. Use the alias from relay devices or choose Connect → Pair new PC."))?;
         ensure!(
             pair::paired(host),
             "Unsupported device route for {device}. Pair again with relay pair"

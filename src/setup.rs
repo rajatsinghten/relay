@@ -17,6 +17,10 @@ pub(crate) fn ps_host() -> Command {
 }
 
 pub fn offer_install() -> Result<bool> {
+    // npm already manages PATH and updates. Avoid creating a stale second copy.
+    if std::env::var_os("RELAY_NPM_LAUNCH").is_some_and(|v| v == "1") {
+        return Ok(true);
+    }
     let source = std::env::current_exe()?;
     let dest = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("No LOCALAPPDATA")?)
         .join(r"Programs\Relay\relay.exe");

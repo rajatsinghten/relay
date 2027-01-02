@@ -19,6 +19,7 @@ mod install_log;
 mod inventory;
 mod jobs;
 mod mcp;
+mod mcp_transport;
 mod menu;
 mod onboarding;
 mod pair;
@@ -38,8 +39,10 @@ mod worker;
     about = "Run commands and manage files on trusted machines"
 )]
 struct Cli {
+    /// Emit machine-readable JSON.
     #[arg(long, global = true)]
     json: bool,
+    /// Foreground command timeout in seconds (1 to 86400).
     #[arg(long, global = true, default_value_t = 120)]
     timeout: u64,
     #[command(subcommand)]
@@ -68,21 +71,22 @@ enum Cmd {
         #[arg(default_value = "local")]
         device: String,
     },
+    /// Inspect tmux panes or create a managed tmux session on Linux
     Tmux {
         #[command(subcommand)]
         action: extensions::Tmux,
     },
 
-    Sessions {
-        device: String,
-    },
+    /// List managed terminals on a device
+    Sessions { device: String },
+    /// Create, send a line to, resume agent input on or stop a terminal
     Session {
         #[command(subcommand)]
         action: terminal::Session,
     },
-    Ps {
-        device: String,
-    },
+    /// List background jobs and their IDs
+    Ps { device: String },
+    /// Read job output. Use --follow to wait for more
     Logs {
         device: String,
         id: String,
@@ -91,27 +95,29 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         cursor: u64,
     },
-    Stop {
-        device: String,
-        id: String,
-    },
+    /// Request that a background job stop
+    Stop { device: String, id: String },
+    /// Join DEVICE:NAME or DEVICE:ID. F10 or Ctrl+] detaches
     Attach {
         target: String,
         #[arg(long, default_value_t = 0)]
         cursor: u64,
     },
+    /// Start a new managed shell in this directory on a local receiver
     Share {
         #[arg(long)]
         name: String,
         #[arg(long)]
         shell: Option<String>,
     },
+    /// Expose a receiver port on this computer's loopback interface
     Forward {
         device: String,
         port: u16,
         #[arg(long)]
         local_port: Option<u16>,
     },
+    /// Start an MCP stdio server or manage your coding agent setup
     Mcp {
         #[command(subcommand)]
         action: Option<onboarding::Action>,
@@ -126,9 +132,11 @@ enum Cmd {
         #[arg(long)]
         auto: bool,
     },
-    Remove {
-        name: String,
-    },
+    /// Change the saved alias locally. Reconfigure agents using the previous alias.
+    Rename { device: String, name: String },
+    /// Forget a saved device on this computer
+    Remove { name: String },
+    /// List saved aliases. Add --probe to check reachability
     Devices {
         #[arg(long)]
         probe: bool,
@@ -148,17 +156,17 @@ enum Cmd {
         #[arg(long)]
         allow_visible: bool,
     },
-    Connect {
-        device: String,
-    },
-    Doctor {
-        device: String,
-    },
+    /// Check the saved connection and return machine information
+    Connect { device: String },
+    /// Inspect the receiver, desktop and available runtimes
+    Doctor { device: String },
+    /// Show machine information, optionally including hardware
     Inspect {
         device: String,
         #[arg(long)]
         hardware: bool,
     },
+    /// Run a program on DEVICE after --, or pass --shell 'command'
     Exec {
         device: String,
         #[arg(long, conflicts_with = "shell")]
@@ -170,6 +178,7 @@ enum Cmd {
         #[arg(last = true, required_unless_present = "shell")]
         argv: Vec<String>,
     },
+    /// Send a local script or start a remote job with --background -- PROGRAM
     Run {
         device: String,
         #[arg(long)]
@@ -189,44 +198,40 @@ enum Cmd {
         #[arg(last = true)]
         args: Vec<String>,
     },
+    /// List a remote directory
     Ls {
         device: String,
         #[arg(default_value = ".")]
         path: String,
     },
+    /// Find remote filenames matching a quoted glob
     Find(Search),
+    /// Search UTF-8 files for literal text
     Grep(Search),
-    Stat {
-        device: String,
-        path: String,
-    },
-    Cat {
-        device: String,
-        path: String,
-    },
-    Mkdir {
-        device: String,
-        path: String,
-    },
-    Touch {
-        device: String,
-        path: String,
-    },
+    /// Get remote file metadata and revision
+    Stat { device: String, path: String },
+    /// Read a remote UTF-8 file up to 128 KiB
+    Cat { device: String, path: String },
+    /// Create a directory on the device
+    Mkdir { device: String, path: String },
+    /// Create a new empty file on the device
+    Touch { device: String, path: String },
+    /// Remove a remote file or directory
     Rm {
         device: String,
         path: String,
         #[arg(long)]
         recursive: bool,
     },
+    /// Move a file or directory on the same device
     Mv {
         device: String,
         path: String,
         to: String,
     },
-    Edit {
-        device: String,
-        path: String,
-    },
+    /// Edit a remote file with your local EDITOR and check its revision
+    Edit { device: String, path: String },
+    /// Apply a local unified diff if the remote revision still matches
     Patch {
         device: String,
         path: String,
@@ -235,12 +240,14 @@ enum Cmd {
         #[arg(long)]
         revision: String,
     },
+    /// Copy a local file or folder to DEVICE:PATH
     Push {
         source: PathBuf,
         destination: String,
         #[arg(long)]
         overwrite: bool,
     },
+    /// Copy DEVICE:PATH to a local file or folder
     Pull {
         source: String,
         destination: PathBuf,
@@ -414,15 +421,32 @@ fn profiles() -> Result<BTreeMap<String, String>> {
     serde_json::from_slice(&fs::read(&p).with_context(|| format!("Cannot read {}", p.display()))?)
         .with_context(|| format!("Invalid device registry {}", p.display()))
 }
-fn profile(name: String) -> Result<Value> {
+fn rename_profile(old: &str, input: &str) -> Result<String> {
+    let mut map = profiles()?;
+    let route = map.remove(old).context("Device no longer saved")?;
+    let input = input.trim();
+    pair::validate_alias(input)?;
+    let name = if old.starts_with("admin-") {
+        format!("admin-{}", input.strip_prefix("admin-").unwrap_or(input))
+    } else {
+        ensure!(
+            !input.starts_with("admin-"),
+            "The admin- prefix is reserved for administrator sessions"
+        );
+        input.to_owned()
+    };
     ensure!(
-        !name.is_empty()
-            && name != "local"
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)),
-        "Invalid or reserved alias"
+        name != "admin-" && !name.starts_with('-'),
+        "Use a nonempty alias without a leading hyphen"
     );
+    ensure!(!map.contains_key(&name), "That name is already in use");
+    map.insert(name.clone(), route);
+    save_profiles(&map)?;
+    Ok(name)
+}
+
+fn profile(name: String) -> Result<Value> {
+    pair::validate_alias(&name)?;
     let mut map = profiles()?;
     if let Some(host) = map.get(&name).filter(|h| pair::paired(h)) {
         pair::forget(host)?;
@@ -531,6 +555,9 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
                 inventory::display(probe)
             };
         }
+        Rename { device, name } => {
+            return Ok(json!({"device":rename_profile(&device,&name)?,"previous":device}));
+        }
         Remove { name } => return profile(name),
         Connect { device } | Doctor { device } => (device, Op::Inspect { hardware: false }),
         Inspect { device, hardware } => (device, Op::Inspect { hardware }),
@@ -570,6 +597,10 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
                         && script.powershell.is_none(),
                     "Use --background -- PROGRAM ARGS"
                 );
+                ensure!(
+                    !args.is_empty(),
+                    "Add a program, e.g. relay run DEVICE --background -- whoami"
+                );
                 return terminal::call(&device, jobs::Action::Start { argv: args, cwd });
             }
             ensure!(
@@ -593,7 +624,7 @@ fn dispatch(cmd: Cmd, timeout: u64, json: bool) -> Result<Value> {
             ]
             .into_iter()
             .find_map(|(r, p)| p.map(|f| (r, f)))
-            .context("Interpreter required")?;
+            .context("Choose --script FILE --lang python|bash|node|powershell or --background -- PROGRAM")?;
             ensure!(p.is_file(), "Cannot read script {}", p.display());
             input = Some(p);
             (

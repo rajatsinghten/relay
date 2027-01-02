@@ -239,7 +239,7 @@ pub fn connect(host: &str, port: u16) -> Result<Channel> {
     Ok(ch)
 }
 
-fn validate_alias(name: &str) -> Result<()> {
+pub(crate) fn validate_alias(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && name != "local"
@@ -260,6 +260,14 @@ fn enroll(
     let custom = match custom_alias.map(str::trim).filter(|s| !s.is_empty()) {
         Some(alias) => {
             validate_alias(alias)?;
+            ensure!(
+                !alias.starts_with('-') && alias != "admin-",
+                "Use a nonempty device alias without a leading hyphen"
+            );
+            ensure!(
+                elevated || !alias.starts_with("admin-"),
+                "The admin- prefix is reserved for administrator sessions"
+            );
             let full = if elevated && !alias.starts_with("admin-") {
                 format!("admin-{alias}")
             } else {

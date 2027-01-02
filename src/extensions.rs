@@ -3,13 +3,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 
 #[derive(Subcommand)]
 pub enum Tmux {
-    List {
-        device: String,
-    },
-    Capture {
-        device: String,
-        pane: String,
-    },
+    /// List panes in the existing tmux server
+    List { device: String },
+    /// Read a snapshot of an existing pane
+    Capture { device: String, pane: String },
+    /// Create a managed session with a private tmux server
     Create {
         device: String,
         #[arg(long)]
@@ -96,7 +94,7 @@ fn build_rows(tab: usize, v: &Value) -> (String, Vec<Row>) {
     if tab == 0 {
         let mut list = vec![Row {
             key: "local".into(),
-            text: format!("{:<22} Local receiver", "local"),
+            text: "local  ·  Local receiver".into(),
         }];
         if let Some(map) = v["devices"].as_object() {
             for (name, detail) in map {
@@ -104,11 +102,11 @@ fn build_rows(tab: usize, v: &Value) -> (String, Vec<Row>) {
                 let host = detail["hostname"].as_str().unwrap_or("paired");
                 list.push(Row {
                     key: name.clone(),
-                    text: format!("{name:<22} Anywhere · {host} · {priv_level}"),
+                    text: format!("{name}  ·  {host}  ·  {priv_level}  ·  Anywhere"),
                 });
             }
         }
-        return ("ALIAS                  CONNECTION".into(), list);
+        return (format!("Saved devices  ·  {}", list.len() - 1), list);
     }
     let mut list = Vec::new();
     if let Some(items) = v["jobs"].as_array() {
@@ -204,6 +202,7 @@ pub fn dashboard(device: &str) -> Result<Value> {
     );
     let mut tab = 0usize;
     let mut selected = 0usize;
+    let mut focus = Some(device.to_owned());
     let mut offset = 0usize;
     let mut reload = true;
     let labels = ["Devices", "Jobs", "Terminals"];
@@ -248,6 +247,12 @@ pub fn dashboard(device: &str) -> Result<Value> {
                     let (h, r) = build_rows(tab, &v);
                     heading = h;
                     rows = r;
+                    if tab == 0
+                        && let Some(name) = focus.take()
+                        && let Some(idx) = rows.iter().position(|r| r.key == name)
+                    {
+                        selected = idx;
+                    }
                     if selected >= rows.len() {
                         selected = rows.len().saturating_sub(1);
                     }
@@ -264,34 +269,50 @@ pub fn dashboard(device: &str) -> Result<Value> {
         } else {
             4
         };
-        let height = term_rows.saturating_sub(body_start + 2).max(1) as usize;
-        let fit = |line: &str| {
-            line.chars()
-                .filter(|c| !c.is_control())
-                .take(cols.saturating_sub(2) as usize)
-                .collect::<String>()
-        };
+        let height = term_rows.saturating_sub(body_start + 5).max(1) as usize;
+        let fit = |line: &str| menu::fit_cells(line, cols.saturating_sub(4) as usize);
         let mut out = io::stdout().lock();
-        queue!(out, term::Clear(term::ClearType::All), cursor::MoveTo(0, 0))?;
-        queue!(out, Print(format!("relay. / {device} / ").cyan().bold()),)?;
-        for (idx, label) in labels.iter().enumerate() {
-            if idx > 0 {
-                queue!(out, Print(" | ".dark_grey()))?;
-            }
-            if idx == tab {
-                queue!(out, Print(format!(" {label} ").black().on_cyan().bold()))?;
-            } else {
-                queue!(out, Print((*label).dark_grey()))?;
-            }
-        }
         queue!(
             out,
-            cursor::MoveTo(0, 1),
-            Print(
-                fit("↑↓ Select   Enter Open   Tab Switch   d Details   r Refresh   Esc/q Back")
-                    .dark_grey()
-            )
+            cursor::MoveTo(0, 0),
+            term::Clear(term::ClearType::FromCursorDown),
+            cursor::MoveTo(2, 0),
+            Print(fit(&format!("relay.  /  {device}")).cyan().bold()),
+            cursor::MoveTo(2, 1)
         )?;
+        if cols >= 40 {
+            for (idx, label) in labels.iter().enumerate() {
+                let label = format!(" {label} ");
+                queue!(
+                    out,
+                    Print(if idx == tab {
+                        label.black().on_cyan().bold()
+                    } else {
+                        label.dark_grey()
+                    })
+                )?;
+            }
+        } else {
+            queue!(out, Print(labels[tab].cyan()))?;
+        }
+        let editable = !details && tab == 0 && rows.get(selected).is_some_and(|r| r.key != "local");
+        let shortcuts = if details {
+            "Esc Back   ↑↓ Scroll   R Refresh"
+        } else {
+            "Esc Back   ↑↓ Move   Enter Open   Tab Switch   D Details   R Refresh"
+        };
+        queue!(
+            out,
+            cursor::MoveTo(2, term_rows.saturating_sub(1)),
+            Print(fit(shortcuts).cyan())
+        )?;
+        if editable {
+            queue!(
+                out,
+                cursor::MoveTo(2, term_rows.saturating_sub(2)),
+                Print(fit("N Rename   X / Del Delete").cyan())
+            )?;
+        }
         if let Some(err) = &error_text {
             for (i, line) in err.lines().take(height).enumerate() {
                 queue!(
@@ -326,21 +347,8 @@ pub fn dashboard(device: &str) -> Result<Value> {
                     offset = selected + 1 - height;
                 }
                 for (i, row) in rows.iter().enumerate().skip(offset).take(height) {
-                    let y = body_start + (i - offset) as u16;
-                    let text = fit(&format!(
-                        "{} {}",
-                        if i == selected { "›" } else { " " },
-                        row.text
-                    ));
-                    queue!(
-                        out,
-                        cursor::MoveTo(0, y),
-                        Print(if i == selected {
-                            text.black().on_cyan().bold()
-                        } else {
-                            text.stylize()
-                        })
-                    )?;
+                    let y = body_start + (i - offset) as u16 + 2 * u16::from(i > selected);
+                    menu::draw_option(&mut out, cols, y, &row.text, None, selected == i)?;
                 }
             }
         }
@@ -354,15 +362,43 @@ pub fn dashboard(device: &str) -> Result<Value> {
             continue;
         }
         match k.code {
-            KeyCode::Char('q') | KeyCode::Esc => break,
+            KeyCode::Esc | KeyCode::Backspace if details => {
+                details = false;
+                offset = 0;
+                reload = true;
+            }
+            KeyCode::Char('q') | KeyCode::Esc | KeyCode::Backspace => break,
+            code if editable && menu::edit_key(code).is_some() => {
+                let name = &rows[selected].key;
+                drop(Restore);
+                match menu::edit_device(name, menu::edit_key(code).unwrap()) {
+                    Ok(Some(change)) => {
+                        if name == device {
+                            return Ok(Value::Null);
+                        }
+                        if let menu::Change::Renamed(new) = change {
+                            focus = Some(new);
+                        }
+                    }
+                    Ok(None) => (),
+                    Err(e) => {
+                        menu::notice("Device unchanged", &format!("{e:#}"), menu::Tone::Error)
+                    }
+                }
+                term::enable_raw_mode()?;
+                execute!(io::stdout(), term::EnterAlternateScreen, cursor::Hide)?;
+                reload = true;
+            }
             KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
             KeyCode::Tab | KeyCode::Right => {
+                details = false;
                 tab = (tab + 1) % labels.len();
                 selected = 0;
                 offset = 0;
                 reload = true;
             }
             KeyCode::Left => {
+                details = false;
                 tab = (tab + labels.len() - 1) % labels.len();
                 selected = 0;
                 offset = 0;
@@ -382,12 +418,12 @@ pub fn dashboard(device: &str) -> Result<Value> {
                     selected = (selected + rows.len() - 1) % rows.len();
                 }
             }
-            KeyCode::Char('d') => {
+            KeyCode::Char('d' | 'D') => {
                 details = !details;
                 offset = 0;
                 reload = true;
             }
-            KeyCode::Char('r') => reload = true,
+            KeyCode::Char('r' | 'R') => reload = true,
             KeyCode::Enter if !details && error_text.is_none() && !rows.is_empty() => {
                 let key = rows[selected].key.clone();
                 drop(Restore);
@@ -410,7 +446,12 @@ pub fn dashboard(device: &str) -> Result<Value> {
                             );
                         }
                     }
-                    0 => menu::device_menu(key),
+                    0 => {
+                        menu::device_menu(key);
+                        if device != "local" && !profiles()?.contains_key(device) {
+                            return Ok(Value::Null);
+                        }
+                    }
                     1 => inspect_job(device, &key),
                     _ => {
                         if let Err(e) = terminal::attach(device.to_owned(), key.clone(), 0) {

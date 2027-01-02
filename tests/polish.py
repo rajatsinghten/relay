@@ -94,12 +94,35 @@ Write-Output "done $($args[0])"
     cli("mcp","undo","--client","codex")
     assert cli("mcp","check","--profile","agent-codex","--device",device)["inspection"]
     if os.name!="nt":
-        for client in ["claude","antigravity","antigravity-legacy","antigravity-ide","cursor","commandcode","generic"]:
+        for client in ["claude","antigravity","antigravity-legacy","antigravity-ide","antigravity-ide-legacy","cursor","commandcode","generic"]:
             r=cli(*setup[:5],client,"--apply")
             assert r["verification"]["inspection"]
             if client!="generic":
                 path=Path(r["client_path"])
                 assert root in path.parents
                 assert json.loads(path.read_text())["mcpServers"]["relay"]["args"][-1]=="agent-"+client
+                if client in ("antigravity","antigravity-ide"):
+                    assert path == root/".gemini/config/mcp_config.json"
+                    assert r["verification"]["discovery_fallback_checked"]
+                    tools=r["mcpServers"]["relay"]["tools"]
+                    assert set(tools)=={"list_machines","inspect_machine"}
+                    assert all(t["eager"] for t in tools.values())
             cli("mcp","undo","--client",client)
+        # A migrated legacy path can be a symlink to the current global config.
+        global_cfg = root/".gemini/config/mcp_config.json"
+        legacy_cfg = root/".gemini/antigravity/mcp_config.json"
+        global_cfg.write_text(json.dumps({"mcpServers":{"relay":{
+            "disabled":True, "disabledTools":["execute_command"],
+            "tools":{"inspect_machine":{"eager":False}}
+        }}}))
+        legacy_cfg.symlink_to(global_cfg)
+        plan=cli(*setup[:5],"antigravity","--access","coding")
+        assert plan["requires_replace"]
+        spec=plan["mcpServers"]["relay"]
+        assert spec["disabled"] and spec["disabledTools"]==["execute_command"]
+        assert not spec["tools"]["inspect_machine"]["eager"]
+        assert spec["tools"]["run_script"]["eager"]
+        status=cli("mcp","status")["clients"]
+        assert status["antigravity-legacy"]["shared_with"]=="antigravity"
+        assert not status["antigravity"]["relay"]["enabled"]
     print("PASS discovery, config preview, binding, commands, missing/stale profile, rollback and runtime checks")

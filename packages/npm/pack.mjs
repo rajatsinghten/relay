@@ -18,7 +18,7 @@ const output = join("target", "packages", platform + "-" + arch);
 const stage = join("target", "npm-stage", platform + "-" + arch);
 mkdirSync(output, { recursive: true });
 mkdirSync(stage, { recursive: true });
-for (const [from, to] of [[source, binary], ["packages/npm/relay.cjs", "relay.cjs"], ["packages/npm/setup.cjs", "setup.cjs"], ["README.md", "README.md"], ["SECURITY.md", "SECURITY.md"]]) {
+for (const [from, to] of [[source, binary], ["packages/npm/relay.cjs", "relay.cjs"], ["README.md", "README.md"], ["SECURITY.md", "SECURITY.md"]]) {
   copyFileSync(from, join(stage, to));
   if (!to.endsWith(".md")) chmodSync(join(stage, to), 0o755);
 }
@@ -39,8 +39,8 @@ for (const doc of docs) copyFileSync(doc, join(output, doc));
 writeFileSync(join(stage, "package.json"), JSON.stringify({
   name: "@relaydev/cli", version,
   private: true, bin: {relay: "relay.cjs"}, os: [platform], cpu: [arch],
-  scripts: {postinstall: "node setup.cjs"},
-  files: ["assets/relay.png", "relay.cjs", "setup.cjs", binary, "SECURITY.md"], engines: {node: ">=18"}
+  relayTargets: { [platform + "-" + arch]: binary },
+  files: ["assets/relay.png", "relay.cjs", binary, "SECURITY.md"], engines: {node: ">=18"}
 }, null, 2));
 const pack = Object.values(JSON.parse(execSync("npm pack --json --ignore-scripts", { cwd: stage, encoding: "utf8" })))[0];
 copyFileSync(join(stage, pack.filename), join(output, pack.filename));

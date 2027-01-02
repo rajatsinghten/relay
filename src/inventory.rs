@@ -97,7 +97,14 @@ pub fn list(probe: bool) -> Result<Value> {
     let map = profiles()?;
     let mut details = rows(&map);
     if probe {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // Cold Iroh discovery can take several seconds even for a healthy peer.
+        const PROBE_SECONDS: u64 = 10;
+        let deadline = Instant::now() + Duration::from_secs(PROBE_SECONDS);
+        for (name, row) in &mut details {
+            row["probe_hint"] = json!(format!(
+                "No result within {PROBE_SECONDS}s. Try relay doctor {name} for a full check."
+            ));
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         let targets = map
             .iter()
@@ -112,12 +119,22 @@ pub fn list(probe: bool) -> Result<Value> {
                     let Some((name, host)) = queue.lock().unwrap().pop() else {
                         break;
                     };
-                    if let Ok(info) =
-                        transport::call(&name, Op::Inspect { hardware: false }, 3, None, None)
-                    {
+                    if let Ok(info) = transport::call(
+                        &name,
+                        Op::Inspect { hardware: false },
+                        PROBE_SECONDS,
+                        None,
+                        None,
+                    ) {
                         let mut row = metadata(&name, &host);
                         row["status"] = json!("online");
                         row["hostname"] = info["hostname"].clone();
+                        let _ = tx.send((name, row));
+                    } else {
+                        let mut row = metadata(&name, &host);
+                        row["probe_hint"] = json!(format!(
+                            "Connection failed. Check Serve, then try relay doctor {name}."
+                        ));
                         let _ = tx.send((name, row));
                     }
                 }
@@ -171,6 +188,9 @@ pub fn display(probe: bool) -> Result<Value> {
             }
         );
         println!("  {alias}  ·  last seen {}", get("last_seen"));
+        if row["probe_hint"].is_string() {
+            println!("  {}", get("probe_hint"))
+        }
     }
     Ok(Value::Null)
 }

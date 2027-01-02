@@ -48,7 +48,8 @@ cargo test --locked
 cargo build --locked
 python3 tests/preview.py target/debug/relay
 python3 tests/extensions.py target/debug/relay
-python3 tests/menu.py target/debug/relay       # macOS/Linux
+python3 tests/menu.py target/debug/relay
+python3 tests/cli.py target/debug/relay       # macOS/Linux
 python3 tests/dashboard.py target/debug/relay  # macOS/Linux
 python3 tests/takeover.py target/debug/relay   # macOS/Linux
 ```
@@ -78,6 +79,8 @@ cargo build --locked --release
 node packages/npm/pack.mjs
 node packages/npm/test.mjs
 ```
+
+See [npm packaging](https://github.com/rajatsinghten/relay/blob/main/docs/npm.md) for the combined three-platform archive.
 
 ## Operating limits
 

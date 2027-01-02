@@ -1,50 +1,70 @@
 # Coding agents
 
-Keep your coding agent on your usual computer. Relay uses local stdio MCP so your agent can run commands, read or edit files, and check tests on another machine in the same chat.
+Keep your agent and conversation on your computer. Relay gives the agent tools to run programs and work with files on a paired computer through the Model Context Protocol (MCP).
 
-## Set up an agent from the menu
+## Set up your first agent
 
-1. Pair the two computers and keep **Serve** open on the remote machine.
-2. On your computer, run `relay` and choose **Connect → your device → Connect to AI agent (MCP)**.
-3. Pick your client: `codex`, `claude`, `antigravity`, `antigravity-legacy`, `antigravity-ide`, `commandcode`, `cursor`, or `generic`.
-4. Pick a tool preset:
-   - **Inspect** (default): list and inspect the device.
-   - **Coding**: run commands and scripts, read/edit/patch files, upload and download files.
-   - **All**: every tool, including background jobs, shared terminals, and port forwarding.
-5. Confirm your **local** workspace folder (this limits local file transfers; it does not restrict remote commands).
-6. Review the aligned **Confirm MCP setup** summary and select **Save and verify**.
-7. Restart your agent so it loads the new tool list. If the remote machine is offline during setup, Relay still saves the config and tells you to run `relay mcp check` once it comes back online.
+1. [Pair the two computers](Getting-started.md). Leave **Serve** open on the computer that will run the commands.
+2. On the computer running your agent, open `relay` and choose **Connect → your saved device → Connect to AI agent (MCP)**.
+3. Choose your client. For the current Antigravity app, CLI or IDE, choose **antigravity**. For another client that supports MCP over standard input and output, choose **generic** and copy the generated server settings into your client.
+4. Choose **Coding** for the example below. Confirm the **local** workspace folder. It limits uploads and downloads on your computer. Your project files stay local until you [transfer them](Files-and-scripts.md).
+5. Review the device, workspace, tools and configuration path. Choose **Save and verify**, then restart the agent and open a new chat.
 
-Try this prompt in your agent chat:
+For a Windows receiver, try this prompt.
 
-> Use Relay to list my machines, inspect the Windows PC, and run `hostname.exe` on it.
+> Use Relay to call list_machines. Inspect my Windows PC and run hostname.exe there. Show the exact output without running any local command.
 
-## Set up from the CLI
+The answer should match the Windows PC’s device name. For a Linux or macOS receiver, use `hostname`.
 
-Preview first, then apply and verify:
+| Access | What the agent can do |
+| --- | --- |
+| Inspect (default) | List and inspect the machine. |
+| Coding | Also run commands and scripts, read and change files, and transfer files. |
+| All | Also use background jobs, interactive terminals, port forwarding and the remaining [MCP tools](https://github.com/rajatsinghten/relay/blob/main/docs/MCP.md). |
+
+**Coding and All can run commands with the receiver’s account privileges.** The workspace setting cannot confine a remote shell to a folder.
+
+## Check Antigravity
+
+Current versions share a global `~/.gemini/config/mcp_config.json`. Choose **antigravity** once. The **antigravity-ide** option also targets this file. Use a legacy preset only if your client explicitly shows the matching older path. See [Google’s MCP guide](https://antigravity.google/docs/mcp/).
+
+1. In Antigravity open **MCP Servers**, or type `/mcp` in the interactive CLI. Check that **relay** is connected and lists tools. `agy mcp list` alone only shows registration.
+2. If Relay reports an initialization error mentioning `server/discover`, update the Relay executable on the agent computer to preview.11 or newer. Check the binary path with `relay mcp status`, then fully restart the client. Earlier builds could close the connection before Antigravity initialized it.
+3. If **relay** is disabled, enable it in the client. If tools are missing, check the selected preset and Antigravity’s `enabledTools` and `disabledTools`. Relay setup preserves these filters. Antigravity can still require your approval. [Headless runs](https://antigravity.google/docs/cli/headless/) may decline a tool that needs approval.
+4. In a separate terminal, run `relay devices` and use the exact alias for `DEVICE`. If setup used **antigravity**, run `relay mcp check --profile agent-antigravity --device DEVICE`. This tests discovery, initialization, tool listing and inspection directly. A successful check verifies Relay independently of your client’s permission settings.
+
+## Set up from the command line
+
+From your local project folder, run `relay devices`. Replace `DEVICE` below with the exact alias. The first command previews the settings. Review the proposed changes before running the second command.
 
 ```sh
-relay mcp setup --client codex --device windows-pc --access coding
-relay mcp setup --client codex --device windows-pc --access coding --apply
-relay mcp check --profile agent-codex --device windows-pc
+relay mcp setup --client antigravity --device DEVICE --access coding
+relay mcp setup --client antigravity --device DEVICE --access coding --apply
+relay mcp check --profile agent-antigravity --device DEVICE
 ```
 
-Useful extras:
-- `--workspace PATH` selects a different local folder.
-- `--replace --apply` replaces an existing Relay binding after review.
-- `relay mcp status --probe` checks saved clients, profiles, and online status.
-- `relay mcp undo --client codex` restores the previous config if neither file was changed afterward.
+For Codex, Claude Code, Command Code or Cursor, replace `antigravity` in both the client and profile names with `codex`, `claude`, `commandcode` or `cursor`. Add `--workspace PATH` to choose another local folder.
 
-## Using multiple devices
+- **Device missing or renamed?** Run `relay mcp status --probe` and check the profile and device. Retry setup using the current alias after renaming or pairing again. For an administrator session, pair again each time the receiver restarts.
+- **Device offline?** Start Serve and repeat the check. If the settings were saved, you can reconnect without reinstalling.
+- **Existing binding?** Review the preview, then use `--replace --apply` to change it. Restart the client. To undo the last setup, use `relay mcp undo --client antigravity` before editing either file. Keep the setup backups private.
 
-Generated profiles bind one device per client. To expose several devices to one agent, create a TOML file inside Relay's `profiles/` folder (e.g. `~/.config/relay/profiles/coding.toml` on Linux, `~/Library/Application Support/relay/profiles/coding.toml` on macOS, or `%APPDATA%\relay\profiles\coding.toml` on Windows):
+## Multiple devices in one profile
+
+Generated profiles select one device per client. To list several devices, create `coding.toml` in the controller’s Relay profiles folder.
+
+- macOS — `~/Library/Application Support/relay/profiles/`
+- Windows — `%APPDATA%\relay\profiles\`
+- Linux — `~/.config/relay/profiles/` unless you changed `XDG_CONFIG_HOME`
+
+Use registered aliases and an existing absolute local workspace path.
 
 ```toml
 devices = ["windows-pc", "linux-box"]
 workspace = "/absolute/path/to/project"
-tools = ["list_machines", "inspect_machine", "execute_command", "run_script"]
+tools = ["list_machines", "inspect_machine"]
 ```
 
-Omit `tools` to allow all tools. Point your client's MCP config at `relay mcp --profile coding`.
+Set your client’s MCP command to the installed Relay executable and its arguments to `["mcp", "--profile", "coding"]`. This example allows inspection only. Omitting `tools` allows every tool. Manual profiles without pairing bindings follow their aliases if reassigned, so review them before reusing an alias.
 
 [Terminals and jobs](Terminals-and-jobs.md) · [Wiki home](Home.md)

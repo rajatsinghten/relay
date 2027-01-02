@@ -25,7 +25,16 @@ While connecting, Relay displays a spinner with elapsed time. If a device is off
 | `Ctrl+C` | Stop receiving immediately (standard pairings stay saved) |
 | `R` + `Enter` | Revoke all pairings and stop |
 
-Removing a device on the controller (**Forget device** or `relay remove DEVICE`) only deletes the controller's local entry. To revoke access on the receiver, press `R` then `Enter` in its Serve window.
+## Manage saved devices
+
+Open **Connect** or the **Devices** tab in **Dashboard**. Use the arrow keys to select a saved computer.
+
+- **N** changes the alias on your computer. From the CLI, use `relay rename OLD NEW`. The pairing stays intact and administrator aliases keep their prefix. Update scripts and rerun agent setup for profiles using the old name.
+- **X** or **Delete** opens a confirmation. Press **Esc** to cancel. Confirming removes the saved connection and key from this computer only. The CLI equivalent `relay remove DEVICE` removes it immediately.
+- **Esc** goes back. The built-in local receiver cannot be renamed or removed.
+
+If a probe says **unknown**, the quick check was inconclusive. Try `relay doctor DEVICE` before pairing again.
+To revoke access on the receiver, press `R` then `Enter` in its Serve window.
 
 ## Administrator sessions
 

@@ -5,7 +5,7 @@ Use a **shell** when you want to type interactively. Use a **background job** fo
 ## Open, detach, and resume a shell
 
 1. Open `relay` and choose **Connect → your device → Open shell**.
-2. Press `Ctrl+]` to detach without closing the shell.
+2. Press **F10** or **Ctrl+]** in the attached terminal to return to the device menu. On a Mac that uses F10 for sound, press **Fn+F10**. Leave the receiver open.
 3. Choose **Resume shell** later to jump right back in. Type `exit` when you are finished.
 
 From the CLI:
@@ -17,14 +17,16 @@ relay attach DEVICE:app
 relay session stop DEVICE app
 ```
 
-- **Ctrl+]** detaches.
+- **F10** or **Ctrl+]** detaches. When you used `relay attach` directly, this returns to your local prompt.
 - **Typing** takes control from an agent writer lease and pauses automated input.
 - **Ctrl+G** resumes agent access.
+
+If you lose the menu, open another terminal on the controller and run `relay sessions DEVICE`. Use the alias from `relay devices`. Run `relay attach DEVICE:NAME` to reconnect to a running shell. The typed command `exit` closes the shell permanently.
 
 ## Background jobs
 
 ```sh
-relay run DEVICE --background -- python -m http.server 8000
+relay run DEVICE --background -- python -m http.server 8000 --bind 127.0.0.1
 relay ps DEVICE
 relay logs DEVICE JOB_ID --follow
 relay stop DEVICE JOB_ID
@@ -47,7 +49,8 @@ Run `relay dashboard` (or open **Dashboard** from the menu) to browse **Devices*
 - `↑` / `↓` (or `j` / `k`) selects a row.
 - `Enter` opens the selected device menu, job output, or terminal session.
 - `Tab` (or `←` / `→`) switches tabs.
-- `d` toggles raw JSON details.
+- **N** renames the selected saved device. **X** or **Delete** opens a confirmation with **Cancel** selected. The built-in local receiver has neither action.
+- `d` toggles raw JSON details. Press **Esc** to return to the list.
 - `r` refreshes.
 - `Esc` / `q` goes back.
 

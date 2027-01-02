@@ -6,6 +6,7 @@ use crossterm::{
     style::{Print, Stylize},
     terminal::{self as term, Clear, ClearType},
 };
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub(crate) const BANNER: [&str; 4] = [
     "              ▀██                  ",
@@ -34,7 +35,7 @@ fn draw_header(
     tone: Option<Tone>,
 ) -> Result<()> {
     let cols = width.saturating_sub(4) as usize;
-    let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
+    let fit = |s: &str| fit_cells(s, cols);
     let styled_title = match tone {
         Some(Tone::Info) => fit(title).cyan().bold(),
         Some(Tone::Success) => fit(title).green().bold(),
@@ -152,6 +153,112 @@ fn wrap_lines(text: &str, max_width: usize) -> Vec<String> {
     out
 }
 
+pub(crate) fn fit_cells(text: &str, limit: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= limit
+        })
+        .collect()
+}
+
+// Keep a one-cell margin so the last box corner never wraps.
+pub(crate) fn draw_option(
+    out: &mut impl Write,
+    width: u16,
+    y: u16,
+    name: &str,
+    hint: Option<&str>,
+    active: bool,
+) -> Result<()> {
+    let span = width.saturating_sub(4).min(96) as usize;
+    let inner = span.saturating_sub(4);
+    if active {
+        let edge = "─".repeat(span.saturating_sub(2));
+        queue!(
+            out,
+            cursor::MoveTo(2, y),
+            Print(format!("╭{edge}╮").cyan()),
+            cursor::MoveTo(2, y + 2 + u16::from(hint.is_some())),
+            Print(format!("╰{edge}╯").cyan())
+        )?;
+    }
+    for (i, value) in std::iter::once(name).chain(hint).enumerate() {
+        let text = fit_cells(value, inner);
+        let padding = " ".repeat(inner.saturating_sub(text.width()));
+        let side = if active { "│" } else { " " };
+        queue!(
+            out,
+            cursor::MoveTo(2, y + i as u16 + u16::from(active)),
+            Print(side.cyan()),
+            Print(" "),
+            Print(if i == 1 {
+                text.dark_grey()
+            } else if active {
+                text.cyan().bold()
+            } else {
+                text.white()
+            }),
+            Print(padding),
+            Print(" "),
+            Print(side.cyan())
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Edit {
+    Rename,
+    Delete,
+}
+
+pub(crate) enum Change {
+    Renamed(String),
+    Deleted,
+}
+pub(crate) fn edit_device(name: &str, action: Edit) -> Result<Option<Change>> {
+    ensure!(name != "local", "The local receiver is built in");
+    match action {
+        Edit::Rename => {
+            let hint = if name.starts_with("admin-") {
+                "The admin- prefix stays. Update any scripts and reconnect MCP agents using the old alias."
+            } else {
+                "Use letters, digits, dots, underscores or hyphens. Update scripts and reconnect MCP agents using the old alias."
+            };
+            let Some(input) = prompt(&format!("Rename {name}"), hint, "New alias", None)? else {
+                return Ok(None);
+            };
+            Ok(Some(Change::Renamed(rename_profile(name, &input)?)))
+        }
+        Edit::Delete => {
+            if choose_with_body(
+                &format!("Delete {name}?"),
+                "Remove this saved connection and its key from this computer. Pair again to reconnect. This does not revoke access on the receiver.",
+                &[
+                    ("Cancel", "Keep this device"),
+                    ("Delete device", "Remove the local pairing"),
+                ],
+            )? == Some(1)
+            {
+                profile(name.to_owned())?;
+                return Ok(Some(Change::Deleted));
+            }
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) fn edit_key(key: KeyCode) -> Option<Edit> {
+    match key {
+        KeyCode::Char('n' | 'N') => Some(Edit::Rename),
+        KeyCode::Delete | KeyCode::Char('x' | 'X') => Some(Edit::Delete),
+        _ => None,
+    }
+}
+
 pub(crate) fn choose(title: &str, entries: &[(&str, &str)]) -> Result<Option<usize>> {
     choose_with_body(title, "", entries)
 }
@@ -161,6 +268,16 @@ pub(crate) fn choose_with_body(
     body: &str,
     entries: &[(&str, &str)],
 ) -> Result<Option<usize>> {
+    Ok(select_entry(title, body, entries, 0, 0)?.map(|(i, _)| i))
+}
+
+fn select_entry(
+    title: &str,
+    body: &str,
+    entries: &[(&str, &str)],
+    editable: usize,
+    initial: usize,
+) -> Result<Option<(usize, Option<Edit>)>> {
     if entries.is_empty() {
         notice(title, body, Tone::Info);
         return Ok(None);
@@ -169,7 +286,7 @@ pub(crate) fn choose_with_body(
     term::enable_raw_mode()?;
     let _restore = extensions::Restore;
     execute!(out, term::EnterAlternateScreen, cursor::Hide)?;
-    let mut selected = 0usize;
+    let mut selected = initial.min(entries.len() - 1);
     let mut previous = None;
     loop {
         let (width, height) = term::size()?;
@@ -185,10 +302,10 @@ pub(crate) fn choose_with_body(
             body_lines.len() + 1
         };
         let big = width >= BANNER_WIDTH + 4
-            && height as usize >= entries.len() * 2 + body_rows + 11
+            && height as usize >= entries.len() * 2 + body_rows + 14
             && body_lines.len() <= 8;
         let base_header: u16 = if big { 9 } else { 5 };
-        let max_body = height.saturating_sub(base_header + 4) as usize;
+        let max_body = height.saturating_sub(base_header + 8) as usize;
         let visible_body: Vec<_> = body_lines.iter().take(max_body).collect();
         let body_extra: u16 = if visible_body.is_empty() {
             0
@@ -196,11 +313,11 @@ pub(crate) fn choose_with_body(
             visible_body.len() as u16 + 1
         };
         let header_rows = base_header + body_extra;
-        let rows = (height.saturating_sub(header_rows + 2) / 2).max(1) as usize;
+        let rows = (height.saturating_sub(header_rows + 5) / 2).max(1) as usize;
         let offset = (selected + 1usize).saturating_sub(rows);
-        let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
+        let fit = |s: &str| fit_cells(s, cols);
         let frame = (width, height, offset, big, visible_body.len());
-        let repaint = previous.is_none_or(|(last, _)| last != frame);
+        let repaint = previous != Some(frame);
         if repaint {
             queue!(out, Clear(ClearType::All))?;
             draw_header(&mut out, width, big, title, None)?;
@@ -213,45 +330,29 @@ pub(crate) fn choose_with_body(
             }
         }
         for (i, (name, hint)) in entries.iter().enumerate().skip(offset).take(rows) {
-            if !repaint && i != selected && previous.is_none_or(|(_, old)| old != i) {
-                continue;
-            }
-            let row = header_rows + 2 * (i - offset) as u16;
-            let label = fit(&format!("{} {name}", if selected == i { "›" } else { " " }));
-            queue!(
-                out,
-                cursor::MoveTo(2, row),
-                Print(if selected == i {
-                    label.black().on_cyan().bold()
-                } else {
-                    label.stylize()
-                })
-            )?;
-            if repaint {
-                queue!(
-                    out,
-                    cursor::MoveTo(4, row + 1),
-                    Print(fit(hint).dark_grey())
-                )?;
-            }
+            let row = header_rows + 2 * (i - offset) as u16 + 2 * u16::from(i > selected);
+            draw_option(&mut out, width, row, name, Some(hint), selected == i)?;
         }
-        if repaint {
-            let footer = if entries.len() > rows {
-                format!(
-                    "↑ ↓  Move ({}/{})    Enter  Select    Esc / q  Back",
-                    selected + 1,
-                    entries.len()
-                )
-            } else {
-                "↑ ↓  Move    Enter  Select    Esc / q  Back".into()
-            };
-            queue!(
-                out,
-                cursor::MoveTo(2, height.saturating_sub(1)),
-                Print(fit(&footer).cyan())
-            )?;
+        let footer = format!(
+            "Esc Back   ↑↓ Move   Enter Select   {}/{}",
+            selected + 1,
+            entries.len()
+        );
+        queue!(
+            out,
+            cursor::MoveTo(2, height.saturating_sub(2)),
+            Clear(ClearType::CurrentLine)
+        )?;
+        if selected < editable {
+            queue!(out, Print(fit("N Rename   X / Del Delete").cyan()))?;
         }
-        previous = Some((frame, selected));
+        queue!(
+            out,
+            cursor::MoveTo(2, height.saturating_sub(1)),
+            Clear(ClearType::CurrentLine),
+            Print(fit(&footer).cyan())
+        )?;
+        previous = Some(frame);
         out.flush()?;
         let Event::Key(key) = event::read()? else {
             continue;
@@ -268,7 +369,10 @@ pub(crate) fn choose_with_body(
                 selected = (selected + entries.len() - 1) % entries.len();
             }
             KeyCode::Down | KeyCode::Char('j') => selected = (selected + 1) % entries.len(),
-            KeyCode::Enter => return Ok(Some(selected)),
+            KeyCode::Enter => return Ok(Some((selected, None))),
+            code if selected < editable && edit_key(code).is_some() => {
+                return Ok(Some((selected, edit_key(code))));
+            }
             _ => {}
         }
     }
@@ -290,7 +394,7 @@ pub(crate) fn notice(title: &str, message: &str, tone: Tone) {
             let avail = height.saturating_sub(body_start + 2).max(1) as usize;
             let max_offset = lines.len().saturating_sub(avail);
             offset = offset.min(max_offset);
-            let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
+            let fit = |s: &str| fit_cells(s, cols);
             queue!(out, Clear(ClearType::All))?;
             draw_header(&mut out, width, big, title, Some(tone))?;
             for (i, line) in lines.iter().skip(offset).take(avail).enumerate() {
@@ -301,9 +405,9 @@ pub(crate) fn notice(title: &str, message: &str, tone: Tone) {
                 )?;
             }
             let footer = if max_offset > 0 {
-                "↑ ↓  Scroll    Enter / Esc / q  Back"
+                "Esc Back   ↑↓ Scroll   Enter Close"
             } else {
-                "Enter / Esc / q  Back"
+                "Esc Back   Enter Close"
             };
             queue!(
                 out,
@@ -356,7 +460,7 @@ pub(crate) fn prompt(
         let hint_lines = wrap_lines(hint, cols);
         let big = width >= BANNER_WIDTH + 4 && height as usize >= hint_lines.len() + 14;
         let start: u16 = if big { 9 } else { 5 };
-        let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
+        let fit = |s: &str| fit_cells(s, cols);
         queue!(out, Clear(ClearType::All))?;
         draw_header(&mut out, width, big, title, None)?;
         for (i, line) in hint_lines.iter().enumerate() {
@@ -391,7 +495,7 @@ pub(crate) fn prompt(
             Print("› ".cyan().bold()),
             Print(shown.as_str().white()),
             cursor::MoveTo(2, height.saturating_sub(1)),
-            Print(fit("Enter  Submit    Ctrl+U  Clear    Esc  Back").cyan()),
+            Print(fit("Esc Back   Enter Submit   Ctrl+U Clear").cyan()),
             cursor::MoveTo(4 + shown.chars().count() as u16, input_row + 1)
         )?;
         out.flush()?;
@@ -452,7 +556,7 @@ where
             let cols = width.saturating_sub(4) as usize;
             let big = width >= BANNER_WIDTH + 4 && height >= 14;
             let row = if big { 10 } else { 6 };
-            let fit = |s: &str| sanitize(s).chars().take(cols).collect::<String>();
+            let fit = |s: &str| fit_cells(s, cols);
             if painted_size != Some((width, height, big)) {
                 let _ = queue!(out, Clear(ClearType::All));
                 let _ = draw_header(&mut out, width, big, title, Some(Tone::Info));
@@ -512,34 +616,55 @@ fn friendly_connection_error(device: &str, err: &anyhow::Error) -> String {
     }
 }
 
-fn device_picker() -> Result<Option<String>> {
-    let devices = profiles()?;
-    let details = inventory::rows(&devices);
-    let labels: BTreeMap<_, _> = details
-        .iter()
-        .map(|(n, r)| {
-            (
-                n.clone(),
-                format!(
-                    "{} · {} · last seen {}",
-                    r["hostname"].as_str().unwrap_or("Paired"),
-                    r["privilege"].as_str().unwrap_or("standard"),
-                    r["last_seen"].as_str().unwrap_or("unknown")
-                ),
-            )
-        })
-        .collect();
-    let mut rows: Vec<_> = devices
-        .keys()
-        .map(|name| (name.as_str(), labels[name].as_str()))
-        .collect();
-    rows.push(("Pair new PC", "Paste a one-time Anywhere code"));
-    let Some(i) = choose("Connect  /  Devices", &rows)? else {
-        return Ok(None);
-    };
-    if i + 1 < rows.len() {
-        return Ok(Some(rows[i].0.to_owned()));
+fn device_picker() -> Result<()> {
+    let mut initial = 0;
+    loop {
+        let devices = profiles()?;
+        let details = inventory::rows(&devices);
+        let labels: BTreeMap<_, _> = details
+            .iter()
+            .map(|(n, r)| {
+                (
+                    n.clone(),
+                    format!(
+                        "{} · {} · last seen {}",
+                        r["hostname"].as_str().unwrap_or("Paired"),
+                        r["privilege"].as_str().unwrap_or("standard"),
+                        r["last_seen"].as_str().unwrap_or("unknown")
+                    ),
+                )
+            })
+            .collect();
+        let mut rows: Vec<_> = devices
+            .keys()
+            .map(|name| (name.as_str(), labels[name].as_str()))
+            .collect();
+        rows.push(("Pair new PC", "Paste a one-time Anywhere code"));
+        let Some((i, action)) =
+            select_entry("Connect  /  Devices", "", &rows, devices.len(), initial)?
+        else {
+            return Ok(());
+        };
+        if let Some(action) = action {
+            initial = i;
+            match edit_device(rows[i].0, action) {
+                Ok(Some(Change::Renamed(new))) => {
+                    initial = profiles()?.keys().position(|n| n == &new).unwrap_or(i)
+                }
+                Ok(_) => (),
+                Err(e) => notice("Device unchanged", &format!("{e:#}"), Tone::Error),
+            }
+            continue;
+        }
+        initial = i;
+        if i < devices.len() {
+            device_menu(rows[i].0.to_owned());
+        } else if let Some(name) = pair_new_device()? {
+            device_menu(name);
+        }
     }
+}
+fn pair_new_device() -> Result<Option<String>> {
     let Some(code) = prompt(
         "Pair new PC",
         "Start Serve on the other computer and paste the 68-character R6- code (or ADMIN-R6- for administrator sessions). Leave blank or press Esc to go back.",
@@ -599,15 +724,22 @@ fn device_picker() -> Result<Option<String>> {
 
 pub(crate) fn device_menu(d: String) {
     let actions = [
-        ("Open shell", "Start an interactive terminal on this device"),
-        ("Resume shell", "Reattach to a running terminal"),
+        (
+            "Open shell",
+            "F10 or Ctrl+] returns here. Type exit to end the shell.",
+        ),
+        (
+            "Resume shell",
+            "Reattach to a running terminal. F10 or Ctrl+] goes back.",
+        ),
         ("Check connection", "Verify online status, OS and runtimes"),
         ("Dashboard", "Browse devices, jobs and terminals"),
         (
             "Connect to AI agent (MCP)",
             "Choose client, workspace and allowed tools",
         ),
-        ("Forget device", "Remove only this saved connection"),
+        ("Rename device", "Change the saved alias on this computer"),
+        ("Delete device", "Remove only this saved connection"),
     ];
     let title = format!("Paired  /  {d}  ·  Passwordless");
     loop {
@@ -646,15 +778,7 @@ pub(crate) fn device_menu(d: String) {
                     continue;
                 }
                 match terminal::attach(d.clone(), name.clone(), 0) {
-                    Ok(_) => {
-                        notice(
-                            "Left shell",
-                            &format!(
-                                "Returned from {name} on {d}.\n\nIf you pressed Ctrl+], the shell is still running. Choose Resume shell (or run `relay attach {d}:{name}`) to reconnect."
-                            ),
-                            Tone::Info,
-                        );
-                    }
+                    Ok(_) => {}
                     Err(e) => {
                         notice(
                             "Shell connection interrupted",
@@ -700,18 +824,9 @@ pub(crate) fn device_menu(d: String) {
                 }
                 match choose("Resume shell", &shells) {
                     Ok(Some(i)) => {
-                        let shell_name = shells[i].0.to_owned();
                         let shell_id = shells[i].1.to_owned();
                         match terminal::attach(d.clone(), shell_id, 0) {
-                            Ok(_) => {
-                                notice(
-                                    "Left shell",
-                                    &format!(
-                                        "Returned from {shell_name} on {d}.\n\nIf you pressed Ctrl+], the shell is still running and can be resumed anytime."
-                                    ),
-                                    Tone::Info,
-                                );
-                            }
+                            Ok(_) => {}
                             Err(e) => {
                                 notice(
                                     "Shell connection interrupted",
@@ -768,6 +883,7 @@ pub(crate) fn device_menu(d: String) {
                 }
             }
             3 => {
+                let before = profiles().ok().and_then(|p| p.get(&d).cloned());
                 if let Err(e) = extensions::dashboard(&d) {
                     notice(
                         "Dashboard error",
@@ -775,38 +891,27 @@ pub(crate) fn device_menu(d: String) {
                         Tone::Error,
                     );
                 }
+                if profiles().ok().and_then(|p| p.get(&d).cloned()) != before {
+                    return;
+                }
             }
             4 => {
                 if let Err(e) = onboarding::interactive(&d) {
                     notice("MCP setup failed", &format!("{e:#}"), Tone::Error);
                 }
             }
-            5 => {
-                let confirm = choose(
-                    &format!("Forget {d}?"),
-                    &[
-                        ("Cancel", "Keep device"),
-                        ("Forget", "Profiles using it will require rebinding"),
-                    ],
-                );
-                if matches!(confirm, Ok(Some(1))) {
-                    match profile(d.clone()) {
-                        Ok(_) => {
-                            notice(
-                                "Device removed",
-                                &format!(
-                                    "Removed {d} from this computer.\n\nTo revoke trust on the receiving computer as well, press R then Enter in its Serve window."
-                                ),
-                                Tone::Success,
-                            );
-                            return;
-                        }
-                        Err(e) => {
-                            notice("Could not remove device", &format!("{e:#}"), Tone::Error);
-                        }
-                    }
-                }
-            }
+            5 | 6 => match edit_device(
+                &d,
+                if choice == 5 {
+                    Edit::Rename
+                } else {
+                    Edit::Delete
+                },
+            ) {
+                Ok(Some(_)) => return,
+                Ok(None) => (),
+                Err(e) => notice("Device unchanged", &format!("{e:#}"), Tone::Error),
+            },
             _ => return,
         }
     }
@@ -896,11 +1001,11 @@ pub fn run() -> Result<()> {
                     );
                 }
             }
-            Some(1) => match device_picker() {
-                Ok(Some(name)) => device_menu(name),
-                Ok(None) => continue,
-                Err(e) => notice("Could not open devices", &format!("{e:#}"), Tone::Error),
-            },
+            Some(1) => {
+                if let Err(e) = device_picker() {
+                    notice("Could not open devices", &format!("{e:#}"), Tone::Error)
+                }
+            }
             Some(2) => {
                 if let Err(e) = extensions::dashboard("local") {
                     notice(

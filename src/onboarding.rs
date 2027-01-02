@@ -4,12 +4,15 @@ use sha2::{Digest, Sha256};
 use std::io::BufRead;
 use toml_edit::{DocumentMut, table, value};
 
+const AG_CONFIG: &str = ".gemini/config/mcp_config.json";
+const OLD_IDE_CONFIG: &str = ".gemini/antigravity-ide/mcp_config.json";
 const CLIENTS: &[(&str, &str)] = &[
     ("codex", ".codex/config.toml"),
     ("claude", ".claude.json"),
-    ("antigravity", ".gemini/config/mcp_config.json"),
+    ("antigravity", AG_CONFIG),
+    ("antigravity-ide", AG_CONFIG),
     ("antigravity-legacy", ".gemini/antigravity/mcp_config.json"),
-    ("antigravity-ide", ".gemini/antigravity-ide/mcp_config.json"),
+    ("antigravity-ide-legacy", OLD_IDE_CONFIG),
     ("commandcode", ".commandcode/mcp.json"),
     ("cursor", ".cursor/mcp.json"),
     ("generic", "Print JSON config to copy into any MCP client"),
@@ -51,7 +54,7 @@ pub enum Action {
 }
 fn location(client: &str) -> Result<Option<PathBuf>> {
     let (_, rel) = CLIENTS.iter().find(|x| x.0 == client).context(
-        "Choose codex, claude, antigravity, antigravity-ide, commandcode, cursor or generic",
+        "Choose codex, claude, antigravity, antigravity-ide, antigravity-legacy, antigravity-ide-legacy, commandcode, cursor or generic",
     )?;
     let base = dirs::home_dir().context("No user home")?;
     Ok(match client {
@@ -90,6 +93,57 @@ fn write(path: &Path, content: Option<&str>) -> Result<()> {
     }
     Ok(())
 }
+fn current_antigravity(client: &str) -> bool {
+    matches!(client, "antigravity" | "antigravity-ide")
+}
+
+// Antigravity normally fetches schemas lazily. Register a small discovery path
+// up front. Keep client-side restrictions even when replacing a Relay profile.
+fn antigravity_spec(spec: &mut Value, before: Option<&str>, coding: bool) -> Result<()> {
+    let doc: Value = serde_json::from_str(before.unwrap_or("{}"))?;
+    let old = &doc["mcpServers"]["relay"];
+    for key in [
+        "enabledTools",
+        "disabledTools",
+        "disabled",
+        "enabled",
+        "timeoutSeconds",
+    ] {
+        if let Some(v) = old.get(key) {
+            spec[key] = v.clone();
+        }
+    }
+    if let Some(tools) = old.get("tools") {
+        ensure!(
+            tools.is_object(),
+            "Expected Antigravity tools to be an object"
+        );
+        spec["tools"] = tools.clone();
+    }
+    for name in [
+        "list_machines",
+        "inspect_machine",
+        "execute_command",
+        "run_script",
+    ] {
+        if !coding && matches!(name, "execute_command" | "run_script") {
+            continue;
+        }
+        let tool = &mut spec["tools"][name];
+        if tool.is_null() {
+            *tool = json!({});
+        }
+        ensure!(
+            tool.is_object(),
+            "Expected Antigravity settings for {name} to be an object"
+        );
+        if tool.get("eager").is_none() {
+            tool["eager"] = json!(true);
+        }
+    }
+    Ok(())
+}
+
 fn registration(client: &str, s: &str) -> Result<Value> {
     let doc: Value = if client == "codex" {
         toml::from_str(s).map_err(|_| anyhow::anyhow!("Invalid Codex configuration"))?
@@ -109,9 +163,31 @@ fn registration(client: &str, s: &str) -> Result<Value> {
         .as_array()
         .and_then(|a| a.windows(2).find(|v| v[0] == "--profile"))
         .map(|v| &v[1]);
-    Ok(
-        json!({"binary":entry["command"],"profile":profile,"enabled":entry["disabled"]!=true && entry["enabled"]!=false}),
-    )
+    let enabled = entry["disabled"] != true && entry["enabled"] != false;
+    let mut info =
+        json!({"configured":true, "binary":entry["command"],"profile":profile,"enabled":enabled});
+    if current_antigravity(client) {
+        info["eager_discovery"] = json!(entry["tools"]["list_machines"]["eager"] == true);
+        info["tool_filters"] = json!(
+            ["enabledTools", "disabledTools"]
+                .iter()
+                .any(|key| entry[key].as_array().is_some_and(|a| !a.is_empty()))
+        );
+        let missing = entry["command"].as_str().is_some_and(|cmd| {
+            let path = Path::new(cmd);
+            path.is_absolute() && !path.is_file()
+        });
+        info["next"] = json!(if missing {
+            "Configured Relay executable is missing. Run MCP setup again from the current installation."
+        } else if !enabled {
+            "Relay is disabled. Enable it in Antigravity MCP Servers."
+        } else if info["tool_filters"] == true {
+            "Check enabledTools and disabledTools in Antigravity, then reload MCP Servers."
+        } else {
+            "Check that relay is connected in Antigravity MCP Servers or /mcp, then try list_machines."
+        });
+    }
+    Ok(info)
 }
 fn merge(client: &str, old: Option<&str>, spec: &Value) -> Result<String> {
     if client == "codex" {
@@ -156,6 +232,17 @@ fn status(probe: bool) -> Result<Value> {
     let mut clients = json!({});
     for &(name, _) in CLIENTS {
         if let Some(path) = location(name)? {
+            // Migrated clients can leave a symlink to the shared global file.
+            // Resolve its target without reading config through the link.
+            if name.ends_with("-legacy") && path.is_symlink() {
+                let global = dirs::home_dir().context("No user home")?.join(AG_CONFIG);
+                if let (Ok(target), Ok(active)) = (path.canonicalize(), global.canonicalize())
+                    && target == active
+                {
+                    clients[name] = json!({"path":path,"shared_with":"antigravity","relay":clients["antigravity"]["relay"]});
+                    continue;
+                }
+            }
             let state = match read(&path)
                 .and_then(|s| s.map(|s| registration(name, &s)).transpose())
             {
@@ -211,6 +298,14 @@ pub fn dispatch(action: Action) -> Result<Value> {
         Action::Undo { client } => {
             let (profile, config, backup) = paths(&client)?;
             let saved: Value = serde_json::from_str(&read(&backup)?.context("No setup backup")?)?;
+            // Preserve undo for an IDE backup made before the global path migration.
+            let config = if client == "antigravity-ide"
+                && saved["path"] == json!(location("antigravity-ide-legacy")?)
+            {
+                location("antigravity-ide-legacy")?
+            } else {
+                config
+            };
             ensure!(saved["path"] == json!(config), "Client location changed");
             ensure!(
                 saved["profile_hash"] == digest(&read(&profile)?.context("Profile removed")?),
@@ -289,6 +384,9 @@ pub fn dispatch(action: Action) -> Result<Value> {
                 .as_ref()
                 .and_then(|s| toml::from_str::<mcp::Profile>(s).ok());
             let before = config.as_deref().map(read).transpose()?.flatten();
+            if current_antigravity(&client) {
+                antigravity_spec(&mut spec, before.as_deref(), access != "inspect")?;
+            }
             let after = config
                 .as_ref()
                 .map(|_| merge(&client, before.as_deref(), &spec))
@@ -345,6 +443,21 @@ fn check(profile: &str, device: &str) -> Result<Value> {
     let mut input = child.stdin.take().unwrap();
     let mut lines = io::BufReader::new(child.stdout.take().unwrap()).lines();
     let result = (|| {
+        // Exercise the same pre-initialize probe used by Antigravity. A
+        // successful ordinary handshake alone missed incompatible servers.
+        let discovery = profile.starts_with("agent-antigravity");
+        if discovery {
+            let request = json!({"jsonrpc":"2.0","id":0,"method":"server/discover","params":{}});
+            writeln!(input, "{request}")?;
+            let line = lines
+                .next()
+                .context("Server exited during Antigravity discovery")??;
+            let response: Value = serde_json::from_str(&line)?;
+            ensure!(
+                response["id"] == 0 && response["error"]["code"] == -32601,
+                "Expected Antigravity discovery fallback before initialization"
+            );
+        }
         let mut seq = 0;
         let mut rpc = |method: &str, params: Value| -> Result<Value> {
             seq += 1;
@@ -374,7 +487,7 @@ fn check(profile: &str, device: &str) -> Result<Value> {
         };
         rpc(
             "initialize",
-            json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"relay-check","version":"1"}}),
+            json!({"protocolVersion":if discovery {"2025-11-25"} else {"2025-06-18"},"capabilities":{},"clientInfo":{"name":"relay-check","version":"1"}}),
         )?;
         rpc("notifications/initialized", json!({}))?;
         let tools = rpc("tools/list", json!({}))?;
@@ -390,7 +503,7 @@ fn check(profile: &str, device: &str) -> Result<Value> {
             json!({"name":"inspect_machine","arguments":{"device":device}}),
         )?;
         Ok(
-            json!({"handshake":true,"tools":tools["tools"].as_array().map(Vec::len),"device":device,"hostname":info["structuredContent"]["hostname"],"inspection":true}),
+            json!({"handshake":true,"discovery_fallback_checked":discovery,"tools":tools["tools"].as_array().map(Vec::len),"device":device,"hostname":info["structuredContent"]["hostname"],"inspection":true}),
         )
     })();
     drop(input);
@@ -401,7 +514,17 @@ fn check(profile: &str, device: &str) -> Result<Value> {
 pub fn interactive(device: &str) -> Result<()> {
     let Some(i) = menu::choose(
         "Connect to AI agent",
-        &CLIENTS.iter().map(|(n, p)| (*n, *p)).collect::<Vec<_>>(),
+        &CLIENTS
+            .iter()
+            .map(|&(name, path)| match name {
+                "antigravity" => (
+                    name,
+                    "Current App, CLI and IDE · shared global configuration",
+                ),
+                "antigravity-ide" => (name, "Same global configuration as antigravity"),
+                _ => (name, path),
+            })
+            .collect::<Vec<_>>(),
     )?
     else {
         return Ok(());
@@ -527,6 +650,13 @@ pub fn interactive(device: &str) -> Result<()> {
             verification["hostname"].as_str().unwrap_or("online"),
             verification["tools"]
         );
+        if current_antigravity(client) {
+            let spec = &report["mcpServers"]["relay"];
+            if spec["disabled"] == true || spec["enabled"] == false {
+                msg.push_str("\n\nRelay is disabled in Antigravity. Enable it in MCP Servers.");
+            }
+            msg.push_str("\n\nCheck relay in MCP Servers or /mcp. Start a new chat and ask for list_machines. Client tool filters and permissions still apply.");
+        }
         if client == "generic" {
             msg.push_str(&format!(
                 "\n\nCopy this into your MCP client config:\n{}",
@@ -551,4 +681,35 @@ pub fn interactive(device: &str) -> Result<()> {
         menu::notice("MCP saved · Device offline", &msg, menu::Tone::Warning);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn antigravity_shared_config_keeps_restrictions() {
+        assert_eq!(
+            location("antigravity").unwrap(),
+            location("antigravity-ide").unwrap()
+        );
+        let old = json!({"mcpServers": {
+            "other":{"command":"leave-intact"},
+            "relay":{"disabled":true,"disabledTools":["run_script"],"tools":{"list_machines":{"eager":false}}}
+        }}).to_string();
+        let mut spec = json!({"command":"relay","args":["mcp","--profile","agent-antigravity"]});
+        antigravity_spec(&mut spec, Some(&old), true).unwrap();
+        let body = merge("antigravity", Some(&old), &spec).unwrap();
+        let doc: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(doc["mcpServers"]["other"]["command"], "leave-intact");
+        assert_eq!(spec["tools"]["execute_command"]["eager"], true);
+        let info = registration("antigravity", &body).unwrap();
+        assert_eq!(info["tool_filters"], true);
+        assert_eq!(info["enabled"], false);
+        assert_eq!(info["eager_discovery"], false);
+        let mut inspect = json!({});
+        antigravity_spec(&mut inspect, None, false).unwrap();
+        assert!(inspect["tools"]["execute_command"].is_null());
+        assert_eq!(inspect["tools"]["list_machines"]["eager"], true);
+    }
 }

@@ -4,7 +4,9 @@ Let's connect a Mac to a Windows PC and run one command across networks. No SSH 
 
 ## 1. Install the same release on both computers
 
-Open [Relay releases](https://github.com/rajatsinghten/relay/releases) and download the matching build from the same version:
+If both computers have Node.js 18 or later, run `npm install -g relay-terminal@preview` in each terminal. Check `relay --version` on both computers, then go to step 2.
+
+For standalone apps, open [Relay releases](https://github.com/rajatsinghten/relay/releases) and download the matching build from the same version:
 
 - **Windows x64** — `relay.exe` (double-click it and choose **Install for me** or **Run portable**)
 - **macOS Apple silicon** — `Relay-macOS-arm64.tar.gz` (extract and run `sh install.sh`)
@@ -30,7 +32,7 @@ If the code expired, press `P` then `Enter` in the Serve window to print a fresh
 
 ## 4. Try it out
 
-- Choose **Open shell** and run `hostname.exe` (or `hostname` on macOS/Linux). Type `exit` to close it, or press `Ctrl+]` to detach and resume later.
+- Choose **Open shell** and run `hostname.exe` (or `hostname` on macOS/Linux). Type `exit` to close it, or press **F10** (sometimes **Fn+F10**) or **Ctrl+]** to detach and resume later.
 - Choose **Check connection** to see online status, OS, and detected runtimes.
 - Choose **Dashboard** to browse devices, background jobs, and terminals.
 - Choose **Connect to AI agent (MCP)** to wire up your coding agent.

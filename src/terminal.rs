@@ -8,6 +8,7 @@ use jobs::Action::*;
 use std::time::Duration;
 #[derive(Subcommand)]
 pub enum Session {
+    /// Start a new managed shell
     Create {
         device: String,
         #[arg(long)]
@@ -17,20 +18,17 @@ pub enum Session {
         #[arg(long)]
         cwd: Option<String>,
     },
+    /// Submit a line to an unpaused shell
     Send {
         device: String,
         id: String,
         #[arg(long)]
         line: String,
     },
-    Resume {
-        device: String,
-        id: String,
-    },
-    Stop {
-        device: String,
-        id: String,
-    },
+    /// Allow automated input again after manual control
+    Resume { device: String, id: String },
+    /// Request that the shell stop
+    Stop { device: String, id: String },
 }
 pub fn call(d: &str, a: jobs::Action) -> Result<Value> {
     transport::call(d, Op::Job { action: a }, 120, None, None)
@@ -218,7 +216,9 @@ pub fn viewer(
         let frame = if !interactive || page["more"] == true {
             EventFrame::Next
         } else if raw.is_none() {
-            eprintln!("Ctrl+] detaches. Typing takes control. Ctrl+G resumes agent access.");
+            eprintln!(
+                "\r\n[Relay] F10 or Ctrl+]  Back (keep shell running)   exit  End shell   Ctrl+G  Resume agent input"
+            );
             terminal::enable_raw_mode()?;
             raw = Some(Raw);
             let (cols, rows) = terminal::size()?;
@@ -249,6 +249,7 @@ fn keyboard() -> Result<EventFrame> {
     }
     let ctrl = key.modifiers.contains(Mods::CONTROL);
     let data = match key.code {
+        KeyCode::F(10) => return Ok(EventFrame::Detach),
         KeyCode::Char(']' | '5') if ctrl => return Ok(EventFrame::Detach),
         KeyCode::Char('g') if ctrl => return Ok(EventFrame::Resume),
         KeyCode::Char(c) if ctrl && c.is_ascii() => ((c as u8 & 31) as char).to_string(),
