@@ -9,7 +9,7 @@ Use Node.js 18 or newer on an Apple silicon Mac, x64 Windows PC, or x64 Linux ma
 Run these commands in a terminal.
 
 ```sh
-npm install -g relay-terminal@preview
+npm install -g relay-terminal
 relay --version
 relay
 ```
@@ -55,14 +55,14 @@ node packages/npm/test.mjs --registry
 
 The registry packer checks each binary and versioned archive against its build manifest. The test installs in a temporary prefix and checks the version, native bytes, CLI exit status and MCP tool discovery. Run the test on each supported system with the same combined tarball and all three source folders to verify each launcher.
 
-## Publish a preview
+## Publish a release
 
-Replace `VERSION` below with the version from Cargo.toml. Review the file list and the npm account before using the last command. Only the combined package under `target/npm` goes to the public registry. The [npm publish command](https://docs.npmjs.com/cli/v11/commands/npm-publish/) accepts a specific tarball and distribution tag.
+Replace `VERSION` below with the version from Cargo.toml. Review the file list and the npm account before using the last command. Only the combined package under `target/npm` goes to the public registry. The [npm publish command](https://docs.npmjs.com/cli/v11/commands/npm-publish/) accepts a specific tarball.
 
 ```sh
 npm whoami
-npm publish ./target/npm/relay-terminal-VERSION.tgz --access public --tag preview --dry-run
-npm publish ./target/npm/relay-terminal-VERSION.tgz --access public --tag preview
+npm publish ./target/npm/relay-terminal-VERSION.tgz --access public --dry-run
+npm publish ./target/npm/relay-terminal-VERSION.tgz --access public
 ```
 
-After publication, confirm that `npm view relay-terminal@preview version` returns the intended version and try a fresh global install.
+After publication, confirm that `npm view relay-terminal version` returns the intended version and try a fresh global install.

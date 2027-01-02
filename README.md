@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://github.com/rajatsinghten/relay/releases/download/v1.0.0-preview.10/Relay-Launch.mp4">Watch launch video (MP4, 40s)</a> ·
-  <a href="https://github.com/rajatsinghten/relay/releases/tag/v1.0.0-preview.11">Download v1.0.0-preview.11</a> ·
+  <a href="https://github.com/rajatsinghten/relay/releases/tag/v1.0.0">Download v1.0.0</a> ·
   <a href="https://github.com/rajatsinghten/relay/wiki">Wiki</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
@@ -52,16 +52,16 @@ Your agent calls Relay over local stdio MCP, Relay runs `python -m pytest tests/
 
 ## Get started
 
-With Node.js 18+ on a supported platform, install the preview on both computers.
+With Node.js 18+ on a supported platform, install Relay on both computers.
 
 ```sh
-npm install -g relay-terminal@preview
+npm install -g relay-terminal
 relay
 ```
 
 For a standalone installation, use the downloads in step 1. If you used npm, continue at step 2.
 
-1. [Download the latest release](https://github.com/rajatsinghten/relay/releases/tag/v1.0.0-preview.11) on both computers.
+1. [Download the latest release](https://github.com/rajatsinghten/relay/releases/tag/v1.0.0) on both computers.
    - Windows x64: run `relay.exe`.
    - macOS arm64 / Linux x64: extract the archive and run `sh install.sh`.
 2. On the receiving computer, run `relay`, choose **Serve**, select **Standard user** (or **Administrator**), and copy the one-time `R6-` code. On Windows, leave visible desktop launches off unless you need console windows on that PC.
@@ -74,7 +74,7 @@ In a shell, press **F10** or **Ctrl+]** to go back to Relay and keep the shell r
 
 ## Security notes
 
-**Keep pairing codes private.** Anyone who pairs can run commands with the permissions of the receiving account. This preview is unsigned and has not undergone an independent security audit. Use it on trusted machines and review [SECURITY.md](SECURITY.md) for details on trust boundaries, key storage, revocation, and metadata exposure.
+**Keep pairing codes private.** Anyone who pairs can run commands with the permissions of the receiving account. This release is unsigned and has not undergone an independent security audit. Use it on trusted machines and review [SECURITY.md](SECURITY.md) for details on trust boundaries, key storage, revocation, and metadata exposure.
 
 ## Documentation
 

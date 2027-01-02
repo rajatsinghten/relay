@@ -4,7 +4,7 @@ Let's connect a Mac to a Windows PC and run one command across networks. No SSH 
 
 ## 1. Install the same release on both computers
 
-If both computers have Node.js 18 or later, run `npm install -g relay-terminal@preview` in each terminal. Check `relay --version` on both computers, then go to step 2.
+If both computers have Node.js 18 or later, run `npm install -g relay-terminal` in each terminal. Check `relay --version` on both computers, then go to step 2.
 
 For standalone apps, open [Relay releases](https://github.com/rajatsinghten/relay/releases) and download the matching build from the same version:
 

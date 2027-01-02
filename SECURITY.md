@@ -20,6 +20,6 @@ Relay connects two computers directly over **Iroh** (or locally on the same mach
 
 `relay sandbox DEVICE ./module.wasm --value 42` (or MCP `run_sandbox`) runs an import-free WebAssembly module exporting `run(i32) -> i32` inside Wasmi with no filesystem, network, or environment access. Limits are 1 million fuel units, 16 MiB memory, 4096 table elements, and 256 KiB binary size. These are interpreter limits, not a full OS VM.
 
-## Preview status
+## Security status
 
 This integration has **not** had an independent security audit. Use Relay only on trusted machines and keep pairing codes and state directories private.
